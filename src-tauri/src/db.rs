@@ -70,6 +70,15 @@ pub fn open_db(path: &Path) -> AppResult<Connection> {
           token TEXT PRIMARY KEY,
           created_at TEXT NOT NULL
         );
+        CREATE TABLE IF NOT EXISTS phrases (
+          id TEXT PRIMARY KEY,
+          title TEXT NOT NULL,
+          category TEXT NOT NULL DEFAULT '常用',
+          shortcut TEXT NOT NULL DEFAULT '',
+          content TEXT NOT NULL,
+          pinned INTEGER NOT NULL DEFAULT 0,
+          updated_at TEXT NOT NULL
+        );
         ",
     )?;
     migrate_payload(&conn)?;

@@ -5,6 +5,7 @@ use crate::error::{AppError, AppResult};
 use crate::state::AppState;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::{json, Value};
+use std::collections::HashSet;
 use std::sync::Arc;
 
 fn str_field(v: &Value, key: &str) -> String {
@@ -364,16 +365,32 @@ pub fn delete_record(
     token: String,
     id: String,
 ) -> AppResult<Value> {
+    delete_records(state, token, vec![id])
+}
+
+#[tauri::command]
+pub fn delete_records(
+    state: tauri::State<'_, Arc<AppState>>,
+    token: String,
+    ids: Vec<String>,
+) -> AppResult<Value> {
     let db = state.db.lock();
     require_auth(&db, &token)?;
-    let rec = load_record(&db, &id)?;
-    db.execute("DELETE FROM records WHERE id = ?1", params![id])?;
-    if let Some(r) = rec {
-        let ids = referenced_ids_of(&r);
-        remove_unreferenced(&db, &state.paths, &ids)?;
+    let mut blob_ids = HashSet::new();
+    let mut deleted = 0;
+    for id in ids {
+        if id.trim().is_empty() {
+            continue;
+        }
+        if let Some(r) = load_record(&db, &id)? {
+            blob_ids.extend(referenced_ids_of(&r));
+        }
+        let n = db.execute("DELETE FROM records WHERE id = ?1", params![id])?;
+        deleted += n;
     }
+    remove_unreferenced(&db, &state.paths, &blob_ids)?;
     let list = list_records_inner(&db, "")?;
-    Ok(json!({ "ok": true, "list": list }))
+    Ok(json!({ "ok": true, "deleted": deleted, "list": list }))
 }
 
 #[tauri::command]

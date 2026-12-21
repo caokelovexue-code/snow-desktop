@@ -22,12 +22,41 @@ let token = localStorage.getItem("snow_token") || "";
 let agent = localStorage.getItem("snow_agent") || "";
 let records = [];
 let articles = [];
+let phrases = [];
 let blobList = [];
 let blobMap = {};
 let filteredRecs = [];
+let phraseDraft = null;
 const recFilter = { kw: "", status: "", category: "", platform: "", urgency: "", from: "", to: "", follow: false };
 const kbFilter = { kw: "", category: "" };
-const fileFilter = { kw: "", kind: "", usage: "" };
+const phFilter = { kw: "", category: "" };
+const fileFilter = { kw: "", category: "", usage: "" };
+const selectedRecs = new Set();
+const selectedPhrases = new Set();
+const selectedKb = new Set();
+const selectedBlobs = new Set();
+function syncBatchBar(barId, countId, selectAllId, selected, visibleIds) {
+  const bar = $(barId), count = $(countId), all = $(selectAllId);
+  if (!bar) return;
+  const n = selected.size;
+  bar.hidden = n === 0;
+  if (count) count.innerText = "已选 " + n;
+  if (all) {
+    const ids = visibleIds || [];
+    all.checked = ids.length > 0 && ids.every(id => selected.has(id));
+    all.indeterminate = !all.checked && ids.some(id => selected.has(id));
+  }
+}
+function makeCheck(selected, id, onChange) {
+  const inp = el("input", { type: "checkbox", checked: selected.has(id) });
+  inp.onclick = e => e.stopPropagation();
+  inp.onchange = e => {
+    e.stopPropagation();
+    if (inp.checked) selected.add(id); else selected.delete(id);
+    onChange();
+  };
+  return el("label", { class: "sel-check", onclick: e => e.stopPropagation() }, [inp]);
+}
 let statPeriod = "all";
 let draft = null;            // 正在编辑的记录
 let pendingImages = [];      // 待上传的图片
@@ -123,8 +152,16 @@ function zoomImg(src) { $("lightImg").src = src; $("lightbox").style.display = "
 
 
 // ===================== Tauri bridge =====================
-const invoke = (cmd, args) => window.__TAURI__.core.invoke(cmd, args || {});
-const convertFileSrc = (p) => window.__TAURI__.core.convertFileSrc(p);
+function invoke(cmd, args) {
+  const core = window.__TAURI__ && window.__TAURI__.core;
+  if (!core || !core.invoke) throw new Error("Tauri 接口未就绪，请重启应用");
+  return core.invoke(cmd, args || {});
+}
+function convertFileSrc(p) {
+  const core = window.__TAURI__ && window.__TAURI__.core;
+  if (!core || !core.convertFileSrc) throw new Error("Tauri 接口未就绪");
+  return core.convertFileSrc(p);
+}
 const blobUrlCache = {};
 
 async function apiInvoke(cmd, args) {
@@ -177,7 +214,22 @@ async function fileToBase64(blob) {
   for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
   return btoa(bin);
 }
-/* uploadBlobs provided by bridge */
+async function uploadBlobs(items) {
+  if (!items.length) return [];
+  const files = [];
+  for (const it of items) {
+    files.push({
+      name: it.name || "文件",
+      mime: (it.blob && it.blob.type) || "application/octet-stream",
+      dataBase64: await fileToBase64(it.blob),
+      w: it.w || 0,
+      h: it.h || 0
+    });
+  }
+  const data = await apiInvoke("upload_blobs", { files });
+  (data.list || []).forEach(addBlob);
+  return data.list || [];
+}
 async function resolveBlobSrc(id) {
   if (/^(data:|https?:|blob:)/.test(id)) return id;
   if (blobUrlCache[id]) return blobUrlCache[id];
@@ -202,49 +254,24 @@ async function hydrateBlobUrls(ids) {
   await Promise.all((ids || []).map(async id => { if (id && !/^(data:|https?:|blob:)/.test(id)) await resolveBlobSrc(id); }));
 }
 
-// dock / update / backup helpers
-let dockSide = "right";
-let dockCollapsed = false;
+// 工作窗：置顶固定，可自由拖动；不再贴边吸附/收起
 let workMode = false;
-let collapseTimer = null;
+let pinTop = true;
 
 async function enterWorkMode() {
   try {
     const settings = await apiInvoke("get_settings");
-    const st = await invoke("enable_work_mode", { alwaysOnTop: !!settings.alwaysOnTop });
+    pinTop = settings.alwaysOnTop !== false;
+    await invoke("enable_work_mode", { alwaysOnTop: pinTop });
     workMode = true;
-    dockSide = st.side || "right";
-    dockCollapsed = !!st.collapsed;
     document.body.classList.add("work-mode");
-    $("dockBar").hidden = false;
-    if ($("chkTop")) $("chkTop").checked = !!settings.alwaysOnTop;
+    if ($("chkTop")) $("chkTop").checked = pinTop;
   } catch (e) { console.warn(e); }
 }
 async function leaveWorkMode() {
   try { await invoke("disable_work_mode"); } catch (e) {}
   workMode = false;
-  document.body.classList.remove("work-mode", "dock-collapsed");
-  $("dockBar").hidden = true;
-}
-function scheduleCollapse() {
-  if (!workMode || dockCollapsed) return;
-  clearTimeout(collapseTimer);
-  collapseTimer = setTimeout(async () => {
-    try {
-      const st = await invoke("collapse_dock", { side: dockSide });
-      dockCollapsed = true;
-      document.body.classList.add("dock-collapsed");
-    } catch (e) {}
-  }, 900);
-}
-async function expandIfCollapsed() {
-  clearTimeout(collapseTimer);
-  if (!workMode || !dockCollapsed) return;
-  try {
-    const st = await invoke("expand_dock", { side: dockSide });
-    dockCollapsed = false;
-    document.body.classList.remove("dock-collapsed");
-  } catch (e) {}
+  document.body.classList.remove("work-mode");
 }
 async function checkAppUpdate(manual) {
   try {
@@ -331,23 +358,235 @@ async function enterApp() {
   try { await loadAll(); } catch (e) { alert("加载失败：" + e.message); }
 }
 async function loadAll() {
-  const r = await Promise.all([fetchJson("/api/records"), fetchJson("/api/kb"), fetchJson("/api/blobs")]);
+  const r = await Promise.all([
+    fetchJson("/api/records"),
+    fetchJson("/api/kb"),
+    apiInvoke("list_phrases"),
+    fetchJson("/api/blobs")
+  ]);
   records = Array.isArray(r[0]) ? r[0] : [];
   articles = Array.isArray(r[1]) ? r[1] : [];
-  blobList = Array.isArray(r[2]) ? r[2] : [];
+  phrases = Array.isArray(r[2]) ? r[2] : [];
+  blobList = Array.isArray(r[3]) ? r[3] : [];
   rebuildBlobMap();
   fillDatalist("agentList", union([agent], records.map(x => x.agent).filter(Boolean)));
+  if (!records.length && !localStorage.getItem("snow_demo_done")) {
+    await loadDemoData(true);
+    localStorage.setItem("snow_demo_done", "1");
+  } else if (!articles.length) {
+    try {
+      const data = await postJson("/api/kb", { action: "seed" });
+      articles = data.list || articles;
+    } catch (e) {}
+  }
+  if (!phrases.length) {
+    try {
+      const data = await apiInvoke("seed_phrases");
+      phrases = data.list || phrases;
+    } catch (e) {}
+  }
   renderAll();
+  showGuideIfNeeded();
 }
-function renderAll() { renderRecords(); renderKb(); renderFiles(); renderStats(); }
+function showGuideIfNeeded() {
+  const tip = $("guideTip");
+  if (!tip) return;
+  tip.hidden = !!localStorage.getItem("snow_guide_done");
+}
+function buildDemoRecords() {
+  const d = todayStr();
+  const t = new Date().toISOString();
+  return [
+    {
+      date: d, agent: agent || "小雪", customer: "王先生", contact: "微信：wx_wang88",
+      platform: "淘宝/天猫", orderNo: "TB20261221001", brand: "瑞思迈 ResMed", model: "AirSense 10 AutoSet",
+      serial: "2321XXXXXX", purchaseDate: "", warranty: "在保", diagnosis: "阻塞性睡眠呼吸暂停 OSA",
+      mode: "APAP 自动单水平", pressure: "4–12 cmH₂O", mask: "鼻罩", category: "面罩问题",
+      tags: "漏气, 鼻罩, 示例", urgency: "一般",
+      issue: "客户反映侧睡时鼻罩漏气、吹眼睛",
+      detail: "询问佩戴与头带松紧后，初步判断尺码偏大或头带过松。已让客户按尺码表量鼻宽。",
+      status: "待处理", handleMethod: "远程指导", responsibility: "待定", solution: "",
+      cost: "", satisfaction: "未回访", needFollowUp: true, followUpDate: d,
+      kbIds: [], logs: [{ time: t, agent: agent || "小雪", note: "首通：已指导重新佩戴，等客户反馈尺码。" }],
+      chatLog: "客：老师，我这面罩老是漏气吹到眼睛\n客服：您好，请问是侧睡时更明显吗？\n客：对，侧着睡就不行\n客服：好的，我们先检查头带和尺码…",
+      images: [], files: [], lesson: ""
+    },
+    {
+      date: d, agent: agent || "小雪", customer: "李女士", contact: "138****6621",
+      platform: "京东", orderNo: "JD7788", brand: "飞利浦伟康 Philips Respironics", model: "DreamStation",
+      serial: "", purchaseDate: "", warranty: "在保", diagnosis: "未告知", mode: "CPAP 单水平",
+      pressure: "10 cmH₂O", mask: "口鼻罩", category: "湿化与冷凝水", tags: "口干, 湿化, 示例",
+      urgency: "一般", issue: "早上口干、管路有水珠",
+      detail: "湿化档位偏低，室温较低。已建议提高湿化档并检查管路位置。",
+      status: "跟进中", handleMethod: "远程指导", responsibility: "客户使用不当",
+      solution: "湿化调高一档；管路加保温套或抬高管路。", cost: "", satisfaction: "未回访",
+      needFollowUp: true, followUpDate: d, kbIds: [],
+      logs: [{ time: t, agent: agent || "小雪", note: "已指导调湿化，约明天回访。" }],
+      chatLog: "客：嗓子干得厉害，管子里还有水\n客服：收到，这多半是湿化和冷凝水问题…",
+      images: [], files: [], lesson: "口干+管路积水：先调湿化与管路高度，再考虑保温套。"
+    },
+    {
+      date: d, agent: agent || "小雪", customer: "赵先生", contact: "旺旺：zhao_ok",
+      platform: "拼多多", orderNo: "", brand: "鱼跃 Yuwell", model: "YH-450",
+      serial: "YY450DEMO", purchaseDate: "", warranty: "不清楚", diagnosis: "未告知",
+      mode: "不清楚", pressure: "", mask: "未提供", category: "使用指导", tags: "首次使用, 示例",
+      urgency: "一般", issue: "新机开箱，不会安装湿化罐和面罩",
+      detail: "按开箱步骤远程视频指导完成安装与首次佩戴。",
+      status: "已解决", handleMethod: "视频指导", responsibility: "售前沟通不足",
+      solution: "已完成安装教学，发送图文说明。", cost: "", satisfaction: "满意",
+      needFollowUp: false, followUpDate: "", kbIds: [],
+      logs: [{ time: t, agent: agent || "小雪", note: "视频指导完成，客户表示会用了。" }],
+      chatLog: "客：刚到货，湿化罐怎么装啊\n客服：我发您步骤，也可以视频…",
+      images: [], files: [], lesson: "新机务必按清点→湿化→管路→面罩顺序带一遍。"
+    }
+  ];
+}
+async function loadDemoData(silent) {
+  try {
+    if (!silent && !confirm("将载入示例售后记录，并补充示例知识（已有同名知识不会重复）。继续？")) return;
+    const seeded = await postJson("/api/kb", { action: "seed" });
+    articles = seeded.list || articles;
+    let added = 0;
+    for (const item of buildDemoRecords()) {
+      const data = await postJson("/api/records", { action: "save", item });
+      records = data.list || records;
+      added++;
+    }
+    renderAll();
+    toast(silent ? "已为你准备 " + added + " 条示例，可直接点开学习" : "已载入示例记录 " + added + " 条");
+  } catch (e) {
+    if (!silent) alert("载入示例失败：" + e.message);
+  }
+}
+function renderAll() { renderRecords(); renderPhrases(); renderKb(); renderFiles(); renderStats(); }
 
 function switchTab(name) {
   document.querySelectorAll(".tab").forEach(t => t.classList.toggle("active", t.dataset.tab === name));
-  ["records", "kb", "files", "stats"].forEach(n => { $("tab-" + n).hidden = n !== name; });
+  ["records", "phrases", "kb", "files", "stats"].forEach(n => { $("tab-" + n).hidden = n !== name; });
   if (name === "records") renderRecords();
+  if (name === "phrases") renderPhrases();
   if (name === "kb") renderKb();
   if (name === "files") renderFiles();
   if (name === "stats") renderStats();
+}
+
+// ===================== 掌中宝 =====================
+const PH_CATEGORIES = ["开场收尾", "信息收集", "面罩漏气", "湿化不适", "使用指导", "参数问题", "售后政策", "投诉安抚", "常用"];
+function phraseCategories() { return union(PH_CATEGORIES, phrases.map(p => p.category)); }
+function findPhrase(id) { return phrases.find(p => p.id === id); }
+function filteredPhrases() {
+  const kw = phFilter.kw.trim().toLowerCase();
+  return phrases.filter(p => {
+    if (phFilter.category && p.category !== phFilter.category) return false;
+    if (!kw) return true;
+    const text = [p.title, p.category, p.shortcut, p.content].join(" ").toLowerCase();
+    return text.indexOf(kw) >= 0;
+  });
+}
+function renderPhrases() {
+  fillSelect($("phCategory"), phraseCategories(), "全部分类", phFilter.category);
+  fillDatalist("phCatList", phraseCategories());
+  const list = filteredPhrases();
+  $("phCount").innerText = "共 " + list.length + " 条话术" + (phFilter.kw || phFilter.category ? "（全部 " + phrases.length + "）" : "");
+  const box = $("phCards");
+  box.innerHTML = "";
+  if (!list.length) {
+    box.appendChild(el("div", { class: "empty-state" }, [
+      el("h4", null, phrases.length ? "没有匹配的话术" : "掌中宝还是空的"),
+      el("p", null, "点「载入示例」导入常用客服话术，也可自己新建。复制后直接粘贴到微信/钉钉。"),
+      el("div", { class: "btns", style: "justify-content:center;" }, [
+        el("button", { class: "btn btn-primary btn-sm", "data-act": "ph-seed" }, "载入示例"),
+        el("button", { class: "btn btn-ghost btn-sm", "data-act": "ph-new" }, "+ 新建话术")
+      ])
+    ]));
+    return;
+  }
+  list.forEach(p => {
+    box.appendChild(el("div", { class: "phrase-card" + (selectedPhrases.has(p.id) ? " selected" : "") }, [
+      el("div", { class: "ph-top" }, [
+        makeCheck(selectedPhrases, p.id, () => syncBatchBar("phBatchBar", "phSelCount", "phSelectAll", selectedPhrases, list.map(x => x.id))),
+        el("div", { style: "flex:1;min-width:0;" }, [
+          el("div", { class: "ph-title" }, (p.pinned ? "📌 " : "") + (p.title || "未命名")),
+          el("div", { class: "meta-row", style: "margin-top:4px;" }, [
+            el("span", { class: "badge st-doing" }, p.category || "常用"),
+            p.shortcut ? el("span", { class: "shortcut-badge" }, "/" + p.shortcut) : null
+          ].filter(Boolean))
+        ])
+      ]),
+      el("div", { class: "ph-content" }, p.content || ""),
+      el("div", { class: "ph-actions" }, [
+        el("button", { class: "btn btn-primary btn-xs", "data-act": "ph-copy", "data-id": p.id }, "复制"),
+        el("button", { class: "btn btn-ghost btn-xs", "data-act": "ph-edit", "data-id": p.id }, "编辑"),
+        el("button", { class: "btn btn-danger btn-xs", "data-act": "ph-del", "data-id": p.id }, "删除")
+      ])
+    ]));
+  });
+  syncBatchBar("phBatchBar", "phSelCount", "phSelectAll", selectedPhrases, list.map(x => x.id));
+}
+function openPhraseModal(p) {
+  phraseDraft = p ? JSON.parse(JSON.stringify(p)) : { id: "", title: "", category: "常用", shortcut: "", content: "", pinned: false };
+  $("phModalTitle").innerText = p ? "编辑话术" : "新建话术";
+  $("ph_id").value = phraseDraft.id || "";
+  setVal("ph_title", phraseDraft.title);
+  setVal("ph_category", phraseDraft.category || "常用");
+  setVal("ph_shortcut", phraseDraft.shortcut || "");
+  setVal("ph_content", phraseDraft.content || "");
+  $("ph_pinned").checked = !!phraseDraft.pinned;
+  fillDatalist("phCatList", phraseCategories());
+  $("phModal").classList.add("active");
+}
+async function savePhrase() {
+  const item = {
+    id: $("ph_id").value || null,
+    title: $("ph_title").value.trim(),
+    category: $("ph_category").value.trim() || "常用",
+    shortcut: $("ph_shortcut").value.trim(),
+    content: $("ph_content").value,
+    pinned: $("ph_pinned").checked
+  };
+  if (!item.title) return toast("请填写标题");
+  if (!item.content.trim()) return toast("请填写话术内容");
+  const data = await apiInvoke("save_phrase", { item });
+  phrases = data.list || phrases;
+  closeModal("phModal");
+  renderPhrases();
+  toast("话术已保存");
+}
+async function deletePhrase(id) {
+  const p = findPhrase(id);
+  if (!p) return;
+  if (!confirm("确定删除话术「" + p.title + "」？")) return;
+  const data = await apiInvoke("delete_phrase", { id });
+  phrases = data.list || [];
+  selectedPhrases.delete(id);
+  renderPhrases();
+  toast("已删除");
+}
+async function batchDeletePhrases() {
+  const ids = Array.from(selectedPhrases);
+  if (!ids.length) return toast("请先勾选话术");
+  if (!confirm("确定删除选中的 " + ids.length + " 条话术？不可恢复。")) return;
+  const data = await apiInvoke("delete_phrases", { ids });
+  phrases = data.list || [];
+  selectedPhrases.clear();
+  renderPhrases();
+  toast("已删除 " + (data.deleted || ids.length) + " 条");
+}
+async function copyPhrase(id) {
+  const p = findPhrase(id);
+  if (!p) return;
+  try {
+    await navigator.clipboard.writeText(p.content || "");
+    toast("已复制：「" + p.title + "」");
+  } catch (e) {
+    prompt("复制下面的话术", p.content || "");
+  }
+}
+async function seedPhrases() {
+  const data = await apiInvoke("seed_phrases");
+  phrases = data.list || phrases;
+  renderPhrases();
+  toast(data.added ? "新增 " + data.added + " 条示例话术" : "示例话术都已存在");
 }
 
 // ===================== 售后记录：列表 =====================
@@ -373,28 +612,101 @@ function filteredRecords() {
     return true;
   });
 }
+function setStatusFilter(status) {
+  recFilter.status = status || "";
+  if ($("fStatus")) $("fStatus").value = recFilter.status;
+  renderRecords();
+}
 async function renderRecords() {
-  const thumbIds = [];
-  filteredRecords().forEach(r => (r.images || []).slice(0, 4).forEach(id => thumbIds.push(id)));
-  await hydrateBlobUrls(thumbIds);
   fillSelect($("fStatus"), STATUSES, "全部状态", recFilter.status);
   fillSelect($("fCategory"), recordCategories(), "全部类型", recFilter.category);
   fillSelect($("fPlatform"), PLATFORMS, "全部平台", recFilter.platform);
   fillSelect($("fUrgency"), URGENCIES, "全部紧急度", recFilter.urgency);
   filteredRecs = filteredRecords();
-  $("countInfo").innerText = "筛选出 " + filteredRecs.length + " 条 / 共 " + records.length + " 条";
+  $("countInfo").innerText = filteredRecs.length === records.length
+    ? records.length + " 条"
+    : filteredRecs.length + " / " + records.length + " 条";
   const cnt = st => records.filter(r => r.status === st).length;
   const due = records.filter(isDueFollowUp).length;
   const open = records.filter(isOpenFollowUp).length;
   const stats = $("recStats");
   stats.innerHTML = "";
-  [["待处理", cnt("待处理"), ""], ["跟进中", cnt("跟进中"), ""], ["已解决", cnt("已解决"), ""], ["已关闭", cnt("已关闭"), ""], ["待跟进", open, ""], ["已到期需跟进", due, due ? "warn" : ""]].forEach(([lbl, n, cls]) => {
-    stats.appendChild(el("div", { class: "stat-box " + cls }, [el("div", { class: "num" }, String(n)), el("div", { class: "lbl" }, lbl)]));
-  });
-  const tbody = $("tbody");
-  tbody.innerHTML = "";
-  if (!filteredRecs.length) tbody.appendChild(el("tr", null, el("td", { colspan: "8", style: "text-align:center;color:#94a3b8;padding:40px 0;" }, "没有符合条件的记录")));
-  filteredRecs.forEach(r => tbody.appendChild(recordRow(r)));
+  const chip = (lbl, n, cls, onClick, active) => {
+    const b = el("button", {
+      type: "button",
+      class: "stat-chip " + (cls || "") + (active ? " active" : ""),
+      onclick: onClick
+    }, [el("strong", null, String(n)), " " + lbl]);
+    stats.appendChild(b);
+  };
+  chip("全部", records.length, "", () => { recFilter.follow = false; if ($("fFollow")) $("fFollow").checked = false; setStatusFilter(""); }, !recFilter.status && !recFilter.follow);
+  chip("待处理", cnt("待处理"), "", () => { recFilter.follow = false; if ($("fFollow")) $("fFollow").checked = false; setStatusFilter("待处理"); }, recFilter.status === "待处理");
+  chip("跟进中", cnt("跟进中"), "", () => { recFilter.follow = false; if ($("fFollow")) $("fFollow").checked = false; setStatusFilter("跟进中"); }, recFilter.status === "跟进中");
+  chip("已解决", cnt("已解决"), "", () => { recFilter.follow = false; if ($("fFollow")) $("fFollow").checked = false; setStatusFilter("已解决"); }, recFilter.status === "已解决");
+  chip("待跟进", open, "", () => {
+    recFilter.status = "";
+    if ($("fStatus")) $("fStatus").value = "";
+    recFilter.follow = true;
+    if ($("fFollow")) $("fFollow").checked = true;
+    renderRecords();
+  }, !!recFilter.follow);
+  if (due) chip("到期", due, "warn", () => {
+    recFilter.status = "";
+    if ($("fStatus")) $("fStatus").value = "";
+    recFilter.follow = true;
+    if ($("fFollow")) $("fFollow").checked = true;
+    renderRecords();
+  }, false);
+
+  const cards = $("recCards");
+  cards.innerHTML = "";
+  if (!filteredRecs.length) {
+    cards.appendChild(el("div", { class: "empty-state" }, [
+      el("h4", null, records.length ? "没有符合条件的记录" : "还没有售后记录"),
+      el("p", null, records.length ? "换个关键词，或点上方状态标签清空筛选。" : "点「+ 新增」登记第一笔，或从「更多」载入示例数据。"),
+      el("div", { class: "btns", style: "justify-content:center;" }, [
+        records.length ? null : el("button", { class: "btn btn-primary btn-sm", "data-act": "load-demo" }, "载入示例"),
+        el("button", { class: "btn btn-ghost btn-sm", "data-act": "new-record" }, "+ 新增记录")
+      ].filter(Boolean))
+    ]));
+    return;
+  }
+  filteredRecs.forEach(r => cards.appendChild(recordCard(r)));
+  syncBatchBar("recBatchBar", "recSelCount", "recSelectAll", selectedRecs, filteredRecs.map(x => x.id));
+}
+function recordCard(r) {
+  const today = todayStr();
+  const due = isDueFollowUp(r), late = due && r.followUpDate < today;
+  const follow = isOpenFollowUp(r)
+    ? el("span", { class: late ? "follow-late" : due ? "follow-due" : "sub" }, late ? "逾期 " + r.followUpDate : (due ? "今天跟进" : "跟进 " + r.followUpDate))
+    : null;
+  const product = [r.brand, r.model].filter(Boolean).join(" ");
+  return el("div", { class: "rec-card" + (selectedRecs.has(r.id) ? " selected" : ""), onclick: () => openDetail(r) }, [
+    el("div", { class: "top" }, [
+      el("div", { style: "display:flex;gap:8px;align-items:flex-start;min-width:0;flex:1;" }, [
+        makeCheck(selectedRecs, r.id, () => syncBatchBar("recBatchBar", "recSelCount", "recSelectAll", selectedRecs, filteredRecs.map(x => x.id))),
+        el("div", { style: "min-width:0;" }, [
+          el("div", { class: "who" }, r.customer || "未命名客户"),
+          el("div", { class: "sub" }, [r.contact || "", r.platform ? " · " + r.platform : "", r.date ? " · " + r.date : ""].join(""))
+        ])
+      ]),
+      el("div", { class: "btns" }, [statusBadge(r.status), urgencyBadge(r.urgency)].filter(Boolean))
+    ]),
+    el("div", { class: "issue" }, r.issue || "（无问题摘要）"),
+    el("div", { class: "meta-row" }, [
+      el("span", null, r.category || "未分类"),
+      product ? el("span", null, product) : null,
+      r.serial ? el("span", null, "SN " + r.serial) : null,
+      follow,
+      (r.kbIds || []).length ? el("span", null, "知识 " + r.kbIds.length) : null
+    ].filter(Boolean)),
+    r.tags ? el("div", { style: "margin-top:6px;" }, splitTags(r.tags).map(t => el("span", { class: "tag" }, t))) : null,
+    el("div", { class: "actions" }, [
+      el("button", { class: "btn btn-ghost btn-xs", onclick: e => { e.stopPropagation(); openDetail(r); } }, "详情"),
+      el("button", { class: "btn btn-primary btn-xs", onclick: e => { e.stopPropagation(); openRecordModal(r); } }, "编辑"),
+      el("button", { class: "btn btn-danger btn-xs", onclick: e => { e.stopPropagation(); deleteRecord(r.id); } }, "删除")
+    ])
+  ]);
 }
 function recordRow(r) {
   const today = todayStr();
@@ -438,16 +750,27 @@ async function exportCsv() {
 
 // ===================== 售后记录：详情 =====================
 function kv(pairs) {
-  const dl = el("dl", { class: "kv" });
-  pairs.forEach(([k, v]) => {
-    if (v == null || v === "") return;
-    dl.appendChild(el("dt", null, k));
-    dl.appendChild(el("dd", null, String(v)));
+  const items = pairs.filter(([, v]) => v != null && v !== "");
+  if (!items.length) return el("p", { class: "muted-empty" }, "暂无信息");
+  const box = el("div", { class: "info-grid" });
+  items.forEach(([k, v]) => {
+    box.appendChild(el("div", { class: "info-cell" }, [
+      el("div", { class: "info-label" }, k),
+      el("div", { class: "info-value" }, String(v))
+    ]));
   });
-  return dl;
+  return box;
 }
-function section(title, node) {
-  return el("div", { class: "section" }, [el("div", { class: "section-title" }, title), node]);
+function section(title, node, extra) {
+  const head = el("div", { class: "section-title" }, [
+    el("span", null, title),
+    extra || null
+  ].filter(Boolean));
+  return el("div", { class: "section" }, [head, node]);
+}
+function textBlock(text, emptyText) {
+  if (!text) return el("p", { class: "muted-empty" }, emptyText || "暂无");
+  return el("div", { class: "text-block" }, text);
 }
 function imageGallery(ids) {
   const box = el("div", { class: "gallery" });
@@ -497,55 +820,126 @@ async function openDetail(rOrId) {
   await hydrateBlobUrls((r.images || []).concat(r.files || []));
   const body = $("detailBody");
   body.innerHTML = "";
-  body.appendChild(el("div", { class: "modal-header" }, [
-    el("h3", null, (r.customer || "未命名客户") + " · " + (r.issue || "售后记录")),
+  body.classList.add("detail-card");
+
+  const titleWrap = el("div", { class: "detail-title" }, [
+    el("h3", null, r.customer || "未命名客户"),
+    el("p", null, r.issue || "售后记录")
+  ]);
+  body.appendChild(el("div", { class: "modal-header detail-head" }, [
+    titleWrap,
     el("div", { class: "btns" }, [
       el("button", { class: "btn btn-primary btn-sm", "data-act": "edit", "data-id": r.id }, "编辑"),
-      el("button", { class: "btn btn-ghost btn-sm", "data-act": "close-detail" }, "✕")
+      el("button", { class: "btn btn-ghost btn-sm", "data-act": "close-detail" }, "关闭")
     ])
   ]));
-  const meta = [statusBadge(r.status), urgencyBadge(r.urgency), el("span", { class: "sub" }, "登记 " + (r.date || "") + " · 客服 " + (r.agent || "—") + " · 更新 " + fmtDateTime(r.updatedAt))];
-  if (isDueFollowUp(r)) meta.push(el("span", { class: "badge st-pending" }, r.followUpDate < todayStr() ? "跟进已逾期" : "今天需跟进"));
-  body.appendChild(el("div", { class: "article-meta" }, meta));
+
+  const meta = [
+    statusBadge(r.status),
+    urgencyBadge(r.urgency),
+    r.category ? el("span", { class: "badge st-doing" }, r.category) : null,
+    el("span", { class: "meta-pill" }, "登记 " + (r.date || "—")),
+    el("span", { class: "meta-pill" }, "客服 " + (r.agent || "—"))
+  ].filter(Boolean);
+  if (isDueFollowUp(r)) {
+    meta.push(el("span", { class: "badge st-pending" }, r.followUpDate < todayStr() ? "跟进已逾期" : "今天需跟进"));
+  }
+  body.appendChild(el("div", { class: "detail-meta" }, meta));
+
   body.appendChild(section("客户与产品", kv([
     ["客户", r.customer], ["联系方式", r.contact], ["平台", r.platform], ["订单号", r.orderNo],
-    ["品牌 / 型号", [r.brand, r.model].filter(Boolean).join(" ")], ["SN", r.serial], ["购买日期", r.purchaseDate], ["保修", r.warranty],
+    ["品牌 / 型号", [r.brand, r.model].filter(Boolean).join(" ")], ["SN", r.serial],
+    ["购买日期", r.purchaseDate], ["保修", r.warranty],
     ["诊断", r.diagnosis], ["模式", r.mode], ["压力", r.pressure], ["面罩", r.mask]
   ])));
+
   const tags = splitTags(r.tags).map(t => el("span", { class: "tag" }, t));
-  body.appendChild(section("问题", el("div", null, [
-    el("div", { class: "article-meta" }, [el("span", { class: "badge st-doing" }, r.category || "未分类")].concat(tags)),
-    el("div", { style: "font-weight:600;margin-bottom:6px;" }, r.issue || ""),
-    r.detail ? el("div", { class: "chat-box", style: "max-height:none;" }, r.detail) : null
+  body.appendChild(section("问题描述", el("div", { class: "stack" }, [
+    tags.length ? el("div", { class: "tag-row" }, tags) : null,
+    el("div", { class: "issue-lead" }, r.issue || "（无摘要）"),
+    textBlock(r.detail, "暂无详细描述")
   ])));
-  body.appendChild(section("处理情况", el("div", null, [
-    kv([["处理方式", r.handleMethod], ["责任归属", r.responsibility], ["产生费用", r.cost], ["满意度", r.satisfaction], ["下次跟进", isOpenFollowUp(r) ? r.followUpDate : ""]]),
-    r.solution ? el("div", { class: "chat-box", style: "max-height:none;margin-top:10px;" }, r.solution) : null
+
+  body.appendChild(section("处理情况", el("div", { class: "stack" }, [
+    kv([
+      ["处理方式", r.handleMethod], ["责任归属", r.responsibility],
+      ["产生费用", r.cost], ["满意度", r.satisfaction],
+      ["下次跟进", isOpenFollowUp(r) ? r.followUpDate : ""]
+    ]),
+    r.solution ? el("div", { class: "solution-box" }, [el("div", { class: "info-label" }, "处理说明"), el("div", { class: "info-value" }, r.solution)]) : null
   ])));
-  const logBox = el("div", null);
-  (r.logs || []).forEach(l => logBox.appendChild(el("div", { class: "log-item" }, [
-    el("div", { class: "t" }, el("span", null, fmtDateTime(l.time) + " · " + (l.agent || "—"))),
-    el("div", null, l.note)
-  ])));
-  const stSel = el("select", null, STATUSES.map(s => el("option", { value: s }, s)));
+
+  const logs = r.logs || [];
+  const timeline = el("div", { class: "timeline" });
+  if (!logs.length) {
+    timeline.appendChild(el("p", { class: "muted-empty" }, "还没有跟进，可在下方追加一条"));
+  } else {
+    logs.slice().reverse().forEach((l, idx) => {
+      timeline.appendChild(el("div", { class: "tl-item" + (idx === 0 ? " latest" : "") }, [
+        el("div", { class: "tl-dot" }),
+        el("div", { class: "tl-card" }, [
+          el("div", { class: "tl-head" }, [
+            el("span", { class: "tl-time" }, fmtDateTime(l.time)),
+            el("span", { class: "tl-agent" }, l.agent || "—")
+          ]),
+          el("div", { class: "tl-note" }, l.note || "")
+        ])
+      ]));
+    });
+  }
+  const stSel = el("select", { id: "followStatus" }, STATUSES.map(s => el("option", { value: s }, s)));
   stSel.value = r.status;
-  stSel.style.width = "120px";
-  const noteBox = el("textarea", { rows: "2", placeholder: "追加一条跟进记录..." });
-  noteBox.style.width = "100%";
-  logBox.appendChild(el("div", { class: "link-row", style: "grid-template-columns:1fr 120px auto;align-items:start;margin-top:10px;" }, [
-    noteBox, stSel,
-    el("button", { class: "btn btn-primary", "data-act": "follow-save", "data-id": r.id }, "添加跟进")
-  ]));
-  body.appendChild(section("跟进记录", logBox));
-  body.appendChild(section("聊天记录与凭证", el("div", null, [
-    r.chatLog ? el("div", { class: "chat-box" }, r.chatLog) : el("p", { class: "sub" }, "无聊天记录"),
-    (r.images || []).length || (r.files || []).length ? el("div", { style: "margin-top:10px;" }, [imageGallery(r.images), el("div", { style: "height:8px;" }), fileList(r.files)]) : null
-  ])));
+  const noteBox = el("textarea", { id: "followNote", rows: "3", placeholder: "写清本次沟通结果、下一步动作…" });
+  const composer = el("div", { class: "follow-composer" }, [
+    el("div", { class: "follow-composer-title" }, "追加跟进"),
+    noteBox,
+    el("div", { class: "follow-composer-bar" }, [
+      el("label", { class: "follow-status-label" }, [
+        el("span", null, "同步状态"),
+        stSel
+      ]),
+      el("button", { class: "btn btn-primary", "data-act": "follow-save", "data-id": r.id }, "添加跟进")
+    ])
+  ]);
+  body.appendChild(section(
+    "跟进记录",
+    el("div", { class: "stack" }, [timeline, composer]),
+    el("span", { class: "section-count" }, logs.length + " 条")
+  ));
+
+  const mediaKids = [];
+  if (r.chatLog) mediaKids.push(el("div", { class: "chat-box" }, r.chatLog));
+  else mediaKids.push(el("p", { class: "muted-empty" }, "无聊天摘录"));
+  if ((r.images || []).length) mediaKids.push(imageGallery(r.images));
+  if ((r.files || []).length) mediaKids.push(el("div", { class: "file-list" }, fileList(r.files)));
+  body.appendChild(section("聊天与凭证", el("div", { class: "stack" }, mediaKids)));
+
   const linked = (r.kbIds || []).map(id => findArticle(id)).filter(Boolean);
-  body.appendChild(section("关联知识", linked.length
-      ? el("div", { class: "kb-pick", style: "max-height:none;" }, linked.map(a => el("div", { class: "row" }, [el("span", null, a.title), el("button", { class: "btn btn-ghost btn-xs", "data-act": "kb-open", "data-id": a.id }, "阅读")])))
-      : el("p", { class: "sub" }, "未关联知识")));
-  if (r.lesson) body.appendChild(section("经验总结", el("div", { class: "hint-box", style: "margin:0;" }, r.lesson)));
+  body.appendChild(section(
+    "关联知识",
+    linked.length
+      ? el("div", { class: "link-list" }, linked.map(a => el("div", { class: "link-row-item" }, [
+          el("div", null, [
+            el("div", { class: "link-title" }, a.title || "未命名"),
+            el("div", { class: "sub" }, a.category || "知识")
+          ]),
+          el("button", { class: "btn btn-ghost btn-xs", "data-act": "kb-open", "data-id": a.id }, "阅读")
+        ])))
+      : el("p", { class: "muted-empty" }, "未关联知识（编辑记录时可关联）")
+  ));
+
+  if (r.lesson) {
+    body.appendChild(section("经验总结", el("div", { class: "lesson-box" }, r.lesson)));
+  }
+
+  body.appendChild(el("div", { class: "detail-foot" }, [
+    el("span", { class: "sub" }, "更新于 " + fmtDateTime(r.updatedAt)),
+    el("div", { class: "btns" }, [
+      el("button", { class: "btn btn-primary btn-sm", "data-act": "edit", "data-id": r.id }, "编辑整单"),
+      el("button", { class: "btn btn-danger btn-xs", "data-act": "del-rec", "data-id": r.id }, "删除")
+    ])
+  ]));
+
   $("detailModal").classList.add("active");
   body.scrollTop = 0;
 }
@@ -553,13 +947,13 @@ async function addFollowUp(id) {
   let r;
   try { r = await loadFullRecord(id); } catch (e) { alert(e.message); return; }
   if (!r) return;
-  const noteBox = $("detailBody").querySelector("textarea");
-  const stSel = $("detailBody").querySelector("select");
-  const note = noteBox.value.trim();
+  const noteBox = $("followNote");
+  const stSel = $("followStatus");
+  const note = (noteBox && noteBox.value || "").trim();
   if (!note) return toast("请先填写跟进内容");
   const item = JSON.parse(JSON.stringify(r));
   item.logs = (item.logs || []).concat([{ time: new Date().toISOString(), agent: agent || r.agent, note }]);
-  item.status = stSel.value;
+  item.status = stSel ? stSel.value : r.status;
   const data = await postJson("/api/records", { action: "save", item });
   records = data.list;
   renderRecords(); renderStats();
@@ -650,18 +1044,46 @@ async function deleteRecord(id) {
   if (!confirm("确定删除「" + (r.customer || "") + "」的这条售后记录？\n记录里的图片和附件会一并删除，不可恢复。")) return;
   const data = await postJson("/api/records", { action: "delete", id });
   records = data.list;
+  selectedRecs.delete(id);
   await refreshBlobs();
   closeModal("detailModal");
   renderRecords(); renderStats();
   toast("已删除");
 }
+async function batchDeleteRecords() {
+  const ids = Array.from(selectedRecs);
+  if (!ids.length) return toast("请先勾选记录");
+  if (!confirm("确定删除选中的 " + ids.length + " 条售后记录？\n相关未引用附件可能一并清理，不可恢复。")) return;
+  const data = await apiInvoke("delete_records", { ids });
+  records = data.list || [];
+  selectedRecs.clear();
+  await refreshBlobs();
+  closeModal("detailModal");
+  renderRecords(); renderStats();
+  toast("已删除 " + (data.deleted || ids.length) + " 条");
+}
 function renderLogs() {
   const box = $("r_logList");
   box.innerHTML = "";
-  draft.logs.forEach((l, i) => box.appendChild(el("div", { class: "log-item" }, [
-    el("div", { class: "t" }, [el("span", null, fmtDateTime(l.time) + " · " + (l.agent || "—")), el("button", { onclick: () => { draft.logs.splice(i, 1); renderLogs(); } }, "删除")]),
-    el("div", null, l.note)
-  ])));
+  if (!draft.logs.length) {
+    box.appendChild(el("p", { class: "muted-empty" }, "暂无跟进，可在下方添加"));
+    return;
+  }
+  const tl = el("div", { class: "timeline" });
+  draft.logs.slice().reverse().forEach((l, revIdx) => {
+    const i = draft.logs.length - 1 - revIdx;
+    tl.appendChild(el("div", { class: "tl-item" + (revIdx === 0 ? " latest" : "") }, [
+      el("div", { class: "tl-dot" }),
+      el("div", { class: "tl-card" }, [
+        el("div", { class: "tl-head" }, [
+          el("span", { class: "tl-time" }, fmtDateTime(l.time) + " · " + (l.agent || "—")),
+          el("button", { class: "btn btn-danger btn-xs", type: "button", onclick: () => { draft.logs.splice(i, 1); renderLogs(); } }, "删除")
+        ]),
+        el("div", { class: "tl-note" }, l.note || "")
+      ])
+    ]));
+  });
+  box.appendChild(tl);
 }
 function addLogEntry() {
   const note = $("r_logNote").value.trim();
@@ -739,18 +1161,6 @@ function onPaste(e) {
   }
   if (imgs.length) { addPendingImages(imgs); toast("已添加 " + imgs.length + " 张截图"); }
 }
-async function uploadBlobs(items) {
-  if (!items.length) return [];
-  const fd = new FormData();
-  items.forEach(it => { fd.append("files", it.blob, it.name); fd.append("wh", (it.w || 0) + "x" + (it.h || 0)); });
-  const res = await fetch("/api/blobs?a=upload", { method: "POST", headers: authHeaders(), body: fd });
-  if (res.status === 401) return logout();
-  const data = await res.json();
-  if (!res.ok) throw new Error(data.msg || "上传失败");
-  (data.list || []).forEach(addBlob);
-  return data.list || [];
-}
-
 // ---- 关联知识 ----
 function renderKbChips() {
   const box = $("r_kbChips");
@@ -903,13 +1313,15 @@ function renderKb() {
   const box = $("kbCards");
   box.innerHTML = "";
   if (!list.length) box.appendChild(el("p", { class: "sub" }, "没有匹配的知识。可以点击右上角“新建知识”，或“载入示例知识”。"));
-  list.forEach(a => box.appendChild(el("div", { class: "card", onclick: () => openArticle(a) }, [
+  list.forEach(a => box.appendChild(el("div", { class: "card" + (selectedKb.has(a.id) ? " selected" : ""), onclick: () => openArticle(a) }, [
+    makeCheck(selectedKb, a.id, () => syncBatchBar("kbBatchBar", "kbSelCount", "kbSelectAll", selectedKb, list.map(x => x.id))),
     a.pinned ? el("span", { class: "pin", title: "置顶" }, "📌") : null,
     el("h4", null, a.title),
     el("div", { class: "sum" }, a.summary || ""),
     el("div", { class: "article-meta", style: "margin:8px 0 0;" }, [el("span", { class: "badge st-doing" }, a.category || "未分类")].concat((a.tags || []).slice(0, 4).map(t => el("span", { class: "tag" }, t)))),
     el("div", { class: "meta" }, [el("span", null, "更新 " + fmtDateTime(a.updatedAt)), el("span", null, (a.images || []).length + " 图 · " + ((a.files || []).length + (a.links || []).length) + " 附件")])
   ])));
+  syncBatchBar("kbBatchBar", "kbSelCount", "kbSelectAll", selectedKb, list.map(x => x.id));
 }
 async function openArticle(a) {
   if (!a) return;
@@ -1065,11 +1477,24 @@ async function saveKb() {
   renderKb(); renderKbRecs();
   toast("已保存知识");
 }
+async function batchDeleteKb() {
+  const ids = Array.from(selectedKb);
+  if (!ids.length) return toast("请先勾选知识");
+  if (!confirm("确定删除选中的 " + ids.length + " 篇知识？\n仅被这些知识引用的附件可能一并清理，不可恢复。")) return;
+  const data = await apiInvoke("delete_kb_many", { ids });
+  articles = data.list || [];
+  selectedKb.clear();
+  await refreshBlobs();
+  closeModal("kbViewModal");
+  renderKb(); renderKbRecs(); renderFiles();
+  toast("已删除 " + (data.deleted || ids.length) + " 篇");
+}
 async function deleteArticle(id) {
   const a = findArticle(id);
   if (!a) return;
   if (!confirm("确定删除知识「" + a.title + "」？\n只被这篇知识引用的图片和附件会一并删除。")) return;
   const data = await postJson("/api/kb", { action: "delete", id });
+  selectedKb.delete(id);
   articles = data.list;
   await refreshBlobs();
   closeModal("kbViewModal");
@@ -1097,50 +1522,142 @@ function usageMap() {
   });
   return m;
 }
+const FILE_CATS = [
+  { id: "", label: "全部" },
+  { id: "image", label: "图片" },
+  { id: "doc", label: "文档" },
+  { id: "sheet", label: "表格" },
+  { id: "archive", label: "压缩包" },
+  { id: "video", label: "视频" },
+  { id: "other", label: "其他" }
+];
+function fileCategory(b) {
+  const name = String(b.name || "").toLowerCase();
+  const type = String(b.type || "").toLowerCase();
+  // 先看扩展名，避免 xlsx 的 mime 含 document 被误判成文档
+  if (b.kind === "image" || type.startsWith("image/") || /\.(png|jpe?g|gif|webp|bmp)$/i.test(name)) return "image";
+  if (/\.(xls|xlsx|csv)$/i.test(name) || /spreadsheet|excel|csv/.test(type)) return "sheet";
+  if (/\.(pdf|docx?|txt|md|rtf)$/i.test(name) || /pdf|msword|wordprocessingml|text\/plain|rtf/.test(type)) return "doc";
+  if (/\.(zip|rar|7z|gz|tar)$/i.test(name) || /zip|rar|compress|7z|gzip|tar/.test(type)) return "archive";
+  if (/\.(mp4|mov|avi|mkv|webm|mp3|wav)$/i.test(name) || type.startsWith("video/") || type.startsWith("audio/")) return "video";
+  return "other";
+}
+function catLabel(id) {
+  const hit = FILE_CATS.find(c => c.id === id);
+  return hit ? hit.label : "其他";
+}
+function syncFileBatch(visibleIds) {
+  syncBatchBar("fileBatchBar", "fileSelCount", "fileSelectAll", selectedBlobs, visibleIds);
+}
+function mediaTile(b, usage, visibleIds) {
+  const src = imgSrc(b.id);
+  const used = usage[b.id];
+  return el("div", { class: "media-tile" + (selectedBlobs.has(b.id) ? " selected" : "") }, [
+    makeCheck(selectedBlobs, b.id, () => syncFileBatch(visibleIds)),
+    el("div", { class: "media-thumb", onclick: () => zoomImg(src) }, [
+      el("img", { src, alt: b.name || "", loading: "lazy" }),
+      el("span", { class: "media-badge" }, catLabel(fileCategory(b)))
+    ]),
+    el("div", { class: "media-body" }, [
+      el("div", { class: "media-name", title: b.name }, b.name || "未命名"),
+      el("div", { class: "media-meta" }, [
+        el("span", null, fmtSize(b.size)),
+        el("span", { class: used ? "used-ok" : "used-warn", title: used ? used.join("\n") : "" }, used ? "引用 " + used.length : "未引用")
+      ]),
+      el("div", { class: "media-ops" }, [
+        el("button", { class: "btn btn-primary btn-xs", "data-act": "blob-copy-img", "data-id": b.id, title: "复制后可粘贴到微信" }, "复制"),
+        el("button", { class: "btn btn-ghost btn-xs", "data-act": "blob-export", "data-id": b.id, title: "导出到本机后再拖进微信" }, "导出"),
+        el("button", { class: "btn btn-ghost btn-xs", "data-act": "blob-rename", "data-id": b.id }, "改名"),
+        el("button", { class: "btn btn-danger btn-xs", "data-act": "blob-del", "data-id": b.id }, "删除")
+      ])
+    ])
+  ]);
+}
+function fileCard(b, usage, visibleIds) {
+  const used = usage[b.id];
+  const cat = fileCategory(b);
+  return el("div", { class: "file-card" + (selectedBlobs.has(b.id) ? " selected" : "") }, [
+    makeCheck(selectedBlobs, b.id, () => syncFileBatch(visibleIds)),
+    el("div", { class: "file-card-icon cat-" + cat, title: "双击打开", ondblclick: () => blobOpen(b.id) }, extOf(b.name).slice(0, 4) || "FILE"),
+    el("div", { class: "file-card-body" }, [
+      el("div", { class: "media-name", title: b.name, style: "cursor:pointer;", onclick: () => blobOpen(b.id) }, b.name || "未命名"),
+      el("div", { class: "media-meta" }, [
+        el("span", null, catLabel(cat)),
+        el("span", null, fmtSize(b.size)),
+        el("span", { class: used ? "used-ok" : "used-warn", title: used ? used.join("\n") : "" }, used ? "引用 " + used.length : "未引用")
+      ]),
+      el("div", { class: "media-ops" }, [
+        el("button", { class: "btn btn-primary btn-xs", "data-act": "blob-open", "data-id": b.id, title: "用系统默认程序打开" }, "打开"),
+        el("button", { class: "btn btn-ghost btn-xs", "data-act": "blob-reveal", "data-id": b.id, title: "在文件夹中显示，可拖到微信" }, "位置"),
+        el("button", { class: "btn btn-ghost btn-xs", "data-act": "blob-export", "data-id": b.id }, "另存"),
+        el("button", { class: "btn btn-ghost btn-xs", "data-act": "blob-rename", "data-id": b.id }, "改名"),
+        el("button", { class: "btn btn-danger btn-xs", "data-act": "blob-del", "data-id": b.id }, "删除")
+      ])
+    ])
+  ]);
+}
 async function renderFiles() {
+  const board = $("mediaBoard");
+  if (!board) return;
   await hydrateBlobUrls(blobList.map(b => b.id));
-  const usage = usageMap(), kw = fileFilter.kw.trim().toLowerCase();
-  const list = blobList.filter(b =>
-    (!fileFilter.kind || b.kind === fileFilter.kind) &&
-    (!kw || String(b.name || "").toLowerCase().indexOf(kw) >= 0) &&
-    (!fileFilter.usage || (fileFilter.usage === "used") === !!usage[b.id])
-  );
+  const usage = usageMap();
+  const kw = fileFilter.kw.trim().toLowerCase();
+  const filtered = blobList.filter(b => {
+    if (fileFilter.category && fileCategory(b) !== fileFilter.category) return false;
+    if (kw && String(b.name || "").toLowerCase().indexOf(kw) < 0) return false;
+    if (fileFilter.usage && (fileFilter.usage === "used") !== !!usage[b.id]) return false;
+    return true;
+  });
   const total = blobList.reduce((a, b) => a + (b.size || 0), 0);
   const unused = blobList.filter(b => !usage[b.id]).length;
-  $("fileSummary").innerText = "共 " + blobList.length + " 个（" + fmtSize(total) + "），未被引用 " + unused + " 个";
-  const imgs = list.filter(b => b.kind === "image"), files = list.filter(b => b.kind !== "image");
-  $("imgTitle").innerText = "图片（" + imgs.length + "）";
-  const g = $("fileImages");
-  g.innerHTML = "";
-  imgs.forEach(b => {
-    const u = usage[b.id];
-    g.appendChild(el("div", { class: "img-item" }, [
-      el("img", { src: "/api/blob/" + b.id, onclick: () => zoomImg("/api/blob/" + b.id) }),
-      el("div", { class: "cap", title: b.name }, b.name),
-      el("div", { class: "btns" }, [
-        el("a", { class: "btn btn-ghost btn-xs", href: "/api/blob/" + b.id + "?dl=1" }, "下载"),
-        el("button", { class: "btn btn-ghost btn-xs", "data-act": "blob-copy", "data-id": b.id }, "链接"),
-        el("button", { class: "btn btn-ghost btn-xs", "data-act": "blob-rename", "data-id": b.id }, "改名"),
-        el("button", { class: "btn btn-danger btn-xs", "data-act": "blob-del", "data-id": b.id }, "删除")
-      ]),
-      el("div", { class: "cap", style: "color:" + (u ? "#059669" : "#b45309") + ";", title: u ? u.join("\n") : "" }, u ? "已被引用 " + u.length + " 处" : "未被引用")
+  $("fileSummary").innerText = filtered.length + (filtered.length === blobList.length ? "" : " / " + blobList.length) + " 个 · " + fmtSize(total) + (unused ? " · 未引用 " + unused : "");
+
+  const cats = $("fileCats");
+  cats.innerHTML = "";
+  const counts = {};
+  blobList.forEach(b => { const c = fileCategory(b); counts[c] = (counts[c] || 0) + 1; });
+  FILE_CATS.forEach(c => {
+    const n = c.id ? (counts[c.id] || 0) : blobList.length;
+    if (c.id && !n && fileFilter.category !== c.id) return;
+    cats.appendChild(el("button", {
+      type: "button",
+      class: "stat-chip" + (fileFilter.category === c.id ? " active" : ""),
+      onclick: () => { fileFilter.category = c.id; renderFiles(); }
+    }, [el("strong", null, String(n)), " " + c.label]));
+  });
+
+  board.innerHTML = "";
+  if (!filtered.length) {
+    board.appendChild(el("div", { class: "empty-state media-empty" }, [
+      el("h4", null, blobList.length ? "没有符合条件的资料" : "资料库还是空的"),
+      el("p", null, blobList.length
+        ? "换个分类或关键词试试。"
+        : "把售后截图、说明书、表格拖进来，或点「导入文件夹」从本机批量入库，会自动按类型分类。"),
+      el("div", { class: "btns", style: "justify-content:center;" }, [
+        el("button", { class: "btn btn-primary btn-sm", "data-act": "blob-upload" }, "上传文件"),
+        el("button", { class: "btn btn-ghost btn-sm", "data-act": "blob-pick-folder" }, "导入文件夹")
+      ])
     ]));
-  });
-  const fl = $("fileList");
-  fl.innerHTML = "";
-  if (!files.length) fl.appendChild(el("p", { class: "sub" }, "暂无文件"));
-  files.forEach(b => {
-    const u = usage[b.id];
-    fl.appendChild(fileItem({
-      id: b.id, name: b.name, size: b.size,
-      note: fmtDateTime(b.createdAt) + " · " + (u ? "已被引用 " + u.length + " 处" : "未被引用"),
-      extra: [
-        el("button", { class: "btn btn-ghost btn-xs", "data-act": "blob-copy", "data-id": b.id }, "复制链接"),
-        el("button", { class: "btn btn-ghost btn-xs", "data-act": "blob-rename", "data-id": b.id }, "改名"),
-        el("button", { class: "btn btn-danger btn-xs", "data-act": "blob-del", "data-id": b.id }, "删除")
-      ]
-    }));
-  });
+    syncFileBatch([]);
+    return;
+  }
+
+  const imgs = filtered.filter(b => fileCategory(b) === "image");
+  const files = filtered.filter(b => fileCategory(b) !== "image");
+  const visibleIds = filtered.map(b => b.id);
+  if (imgs.length && (!fileFilter.category || fileFilter.category === "image")) {
+    board.appendChild(el("div", { class: "media-section-title" }, "图片 · " + imgs.length));
+    const grid = el("div", { class: "media-grid" });
+    imgs.forEach(b => grid.appendChild(mediaTile(b, usage, visibleIds)));
+    board.appendChild(grid);
+  }
+  if (files.length) {
+    board.appendChild(el("div", { class: "media-section-title" }, (fileFilter.category && fileFilter.category !== "image" ? catLabel(fileFilter.category) : "文件") + " · " + files.length));
+    const grid = el("div", { class: "file-grid" });
+    files.forEach(b => grid.appendChild(fileCard(b, usage, visibleIds)));
+    board.appendChild(grid);
+  }
+  syncFileBatch(visibleIds);
 }
 async function uploadToLibrary(files) {
   files = Array.from(files || []);
@@ -1154,9 +1671,131 @@ async function uploadToLibrary(files) {
     } else items.push({ blob: f, name: f.name || "文件" });
   }
   const metas = await uploadBlobs(items);
+  await refreshBlobs();
   renderFiles();
   toast("已上传 " + metas.length + " 个文件");
 }
+async function pickLocalFiles() {
+  const dialog = window.__TAURI__ && window.__TAURI__.dialog;
+  if (!dialog || !dialog.open) return $("fileInput").click();
+  const selected = await dialog.open({
+    multiple: true,
+    title: "选择要导入的图片或文件",
+    filters: [{
+      name: "常用资料",
+      extensions: ["png", "jpg", "jpeg", "webp", "gif", "bmp", "pdf", "doc", "docx", "xls", "xlsx", "csv", "txt", "zip", "rar", "7z", "mp4", "mov"]
+    }]
+  });
+  if (!selected) return;
+  const paths = Array.isArray(selected) ? selected : [selected];
+  toast("正在导入 " + paths.length + " 个文件…");
+  const data = await apiInvoke("import_local_paths", { paths });
+  await refreshBlobs();
+  renderFiles();
+  toast("已导入 " + (data.imported || 0) + " 个" + (data.skipped ? "，跳过 " + data.skipped : ""));
+}
+async function pickLocalFolder() {
+  const dialog = window.__TAURI__ && window.__TAURI__.dialog;
+  if (!dialog || !dialog.open) return toast("当前环境不支持文件夹导入");
+  const folder = await dialog.open({ directory: true, multiple: false, title: "选择要导入的资料文件夹" });
+  if (!folder) return;
+  toast("正在扫描并导入文件夹…");
+  const data = await apiInvoke("import_local_folder", { folder: Array.isArray(folder) ? folder[0] : folder });
+  await refreshBlobs();
+  renderFiles();
+  toast("已导入 " + (data.imported || 0) + " 个" + (data.skipped ? "，跳过 " + data.skipped + "（过大或不支持）" : ""));
+}
+function bytesFromBase64(b64) {
+  const bin = atob(b64);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bytes.length; i++) bytes[i] = bin.charCodeAt(i);
+  return bytes;
+}
+function blobToPngClipboard(bytes, mime) {
+  return new Promise((resolve, reject) => {
+    const url = URL.createObjectURL(new Blob([bytes], { type: mime || "image/jpeg" }));
+    const img = new Image();
+    img.onload = () => {
+      try {
+        const c = document.createElement("canvas");
+        c.width = img.naturalWidth || img.width;
+        c.height = img.naturalHeight || img.height;
+        c.getContext("2d").drawImage(img, 0, 0);
+        URL.revokeObjectURL(url);
+        c.toBlob(b => b ? resolve(b) : reject(new Error("图片转换失败")), "image/png");
+      } catch (e) { URL.revokeObjectURL(url); reject(e); }
+    };
+    img.onerror = () => { URL.revokeObjectURL(url); reject(new Error("图片无法读取")); };
+    img.src = url;
+  });
+}
+/** 复制图片到剪贴板，方便粘贴到微信（不要用内部链接拖过去） */
+async function blobCopyImage(id) {
+  try {
+    const data = await apiInvoke("read_blob_base64", { id });
+    const mime = (data.meta && data.meta.type) || "image/jpeg";
+    if (!String(mime).startsWith("image/")) return toast("不是图片，请用「导出」");
+    const bytes = bytesFromBase64(data.dataBase64);
+    const png = await blobToPngClipboard(bytes, mime);
+    if (!navigator.clipboard || !window.ClipboardItem) {
+      await blobExport(id);
+      return toast("当前环境不支持复制图片，已改为导出到本机");
+    }
+    await navigator.clipboard.write([new ClipboardItem({ "image/png": png })]);
+    toast("图片已复制，切换到微信 Ctrl+V 粘贴");
+  } catch (e) {
+    try {
+      await blobExport(id);
+      toast("复制失败，已改为导出：可拖文件进微信");
+    } catch (e2) {
+      alert("复制失败：" + (e && e.message ? e.message : e));
+    }
+  }
+}
+/** 用系统程序打开 PDF / Excel 等 */
+async function blobOpen(id) {
+  try {
+    await apiInvoke("open_blob", { id });
+    toast("已用系统程序打开");
+  } catch (e) {
+    alert("打开失败：" + (e && e.message ? e.message : e));
+  }
+}
+/** 在资源管理器显示，方便拖到微信 */
+async function blobReveal(id) {
+  try {
+    const data = await apiInvoke("reveal_blob", { id });
+    toast("已打开所在文件夹，可拖到微信");
+    if (data && data.path) {
+      try { await navigator.clipboard.writeText(data.path); } catch (e) {}
+    }
+  } catch (e) {
+    alert("打开位置失败：" + (e && e.message ? e.message : e));
+  }
+}
+/** 另存到本机（可选路径；失败则落到导出目录） */
+async function blobExport(id) {
+  const b = blobMap[id] || {};
+  const dialog = window.__TAURI__ && window.__TAURI__.dialog;
+  let path = null;
+  try {
+    if (dialog && dialog.save) {
+      path = await dialog.save({
+        defaultPath: b.name || "导出文件",
+        title: "另存到本机"
+      });
+    }
+  } catch (e) { path = null; }
+  if (path) {
+    await apiInvoke("export_blob", { id, path });
+    toast("已另存，可拖到微信发送");
+    try { await apiInvoke("reveal_blob", { id }); } catch (e) {}
+    return;
+  }
+  // 取消另存或对话框不可用 → 直接落到导出目录并打开位置
+  await blobReveal(id);
+}
+async function blobDownload(id) { return blobExport(id); }
 async function blobDelete(id) {
   const b = blobMap[id];
   const used = usageMap()[id];
@@ -1164,8 +1803,21 @@ async function blobDelete(id) {
   await postJson("/api/blobs", { action: "delete", ids: [id] });
   blobList = blobList.filter(x => x.id !== id);
   delete blobMap[id];
+  selectedBlobs.delete(id);
   renderFiles();
   toast("已删除");
+}
+async function batchDeleteBlobs() {
+  const ids = Array.from(selectedBlobs);
+  if (!ids.length) return toast("请先勾选资料");
+  const usage = usageMap();
+  const usedN = ids.filter(id => usage[id]).length;
+  if (!confirm("确定删除选中的 " + ids.length + " 个资料？" + (usedN ? "\n其中 " + usedN + " 个仍被引用，删除后对应位置会显示不出来。" : "") + "\n不可恢复。")) return;
+  await postJson("/api/blobs", { action: "delete", ids });
+  ids.forEach(id => { blobList = blobList.filter(x => x.id !== id); delete blobMap[id]; selectedBlobs.delete(id); });
+  selectedBlobs.clear();
+  renderFiles();
+  toast("已删除 " + ids.length + " 个");
 }
 async function blobRename(id) {
   const b = blobMap[id];
@@ -1178,7 +1830,6 @@ async function blobRename(id) {
 async function blobCopy(id) {
   const url = "snow-blob://" + id;
   try { await navigator.clipboard.writeText(url); toast("已复制内部引用：" + url); } catch (e) { prompt("复制下面的引用", url); }
-} catch (e) { prompt("复制下面的链接", url); }
 }
 async function blobCleanup() {
   if (!confirm("将删除所有没有被任何记录或知识引用的图片 / 文件，确定继续？")) return;
@@ -1250,6 +1901,9 @@ const actions = {
   "kb-search": () => renderKbPick($("r_kbSearch").value),
   "detail": id => { closeModal("kbViewModal"); openDetail(findRecord(id)); },
   "edit": id => openRecordModal(findRecord(id)),
+  "del-rec": id => deleteRecord(id),
+  "rec-batch-del": () => batchDeleteRecords(),
+  "rec-clear-sel": () => { selectedRecs.clear(); renderRecords(); },
   "close-detail": () => closeModal("detailModal"),
   "follow-save": id => addFollowUp(id),
   "export-csv": () => exportCsv(),
@@ -1257,7 +1911,27 @@ const actions = {
   "kb-open": id => openArticle(findArticle(id)),
   "kb-edit": id => openKbEditor(findArticle(id)),
   "kb-del": id => deleteArticle(id),
+  "kb-batch-del": () => batchDeleteKb(),
+  "kb-clear-sel": () => { selectedKb.clear(); renderKb(); },
   "kb-seed": () => seedKb(),
+  "load-demo": () => loadDemoData(false),
+  "toggle-filters": () => {
+    const box = $("moreFilters");
+    const btn = $("btnMoreFilter");
+    if (!box) return;
+    box.hidden = !box.hidden;
+    if (btn) btn.classList.toggle("btn-primary", !box.hidden);
+    if (btn) btn.classList.toggle("btn-ghost", box.hidden);
+  },
+  "ph-new": () => openPhraseModal(null),
+  "ph-edit": id => openPhraseModal(findPhrase(id)),
+  "ph-del": id => deletePhrase(id),
+  "ph-batch-del": () => batchDeletePhrases(),
+  "ph-clear-sel": () => { selectedPhrases.clear(); renderPhrases(); },
+  "ph-copy": id => copyPhrase(id),
+  "ph-seed": () => seedPhrases(),
+  "close-ph": () => closeModal("phModal"),
+  "save-ph": () => savePhrase(),
   "close-kb-view": () => closeModal("kbViewModal"),
   "close-kb": () => closeModal("kbModal"),
   "save-kb": () => saveKb(),
@@ -1267,18 +1941,24 @@ const actions = {
   "kb-add-link": () => { kbDraft.links.push({ name: "", url: "" }); renderKbLinks(); },
   "kb-preview": () => { const b = $("k_previewBox"); b.innerHTML = mdToHtml($("k_content").value); b.hidden = !b.hidden; },
   "blob-upload": () => $("fileInput").click(),
+  "blob-pick-files": () => pickLocalFiles(),
+  "blob-pick-folder": () => pickLocalFolder(),
   "blob-cleanup": () => blobCleanup(),
   "blob-del": id => blobDelete(id),
+  "blob-batch-del": () => batchDeleteBlobs(),
+  "blob-clear-sel": () => { selectedBlobs.clear(); renderFiles(); },
   "blob-rename": id => blobRename(id),
   "blob-copy": id => blobCopy(id),
+  "blob-copy-img": id => blobCopyImage(id),
+  "blob-download": id => blobDownload(id),
+  "blob-open": id => blobOpen(id),
+  "blob-reveal": id => blobReveal(id),
+  "blob-export": id => blobExport(id).catch(e => { if (!/取消/.test(String(e.message || e))) alert(e.message || e); }),
   "backup": () => { $("backupModal").classList.add("active"); },
   "close-backup": () => closeModal("backupModal"),
   "export-pack": () => doExportPack(),
   "import-pack": () => doImportPack(),
   "check-update": () => checkAppUpdate(true),
-  "dock-left": async () => { const st = await invoke("dock_to_side", { side: "left" }); dockSide = "left"; dockCollapsed = false; document.body.classList.remove("dock-collapsed"); },
-  "dock-right": async () => { const st = await invoke("dock_to_side", { side: "right" }); dockSide = "right"; dockCollapsed = false; document.body.classList.remove("dock-collapsed"); },
-  "toggle-top": async () => { const on = $("chkTop").checked; await invoke("set_window_always_on_top", { enabled: on }); await apiInvoke("set_always_on_top_pref", { enabled: on }); },
   "hide-tray": () => invoke("hide_to_tray")
 };
 
@@ -1297,6 +1977,12 @@ function init() {
   $("loginBtn").addEventListener("click", doLogin);
   $("passInp").addEventListener("keydown", e => { if (e.key === "Enter") doLogin(); });
   $("userInp").addEventListener("keydown", e => { if (e.key === "Enter") $("passInp").focus(); });
+  if ($("guideClose")) {
+    $("guideClose").addEventListener("click", () => {
+      localStorage.setItem("snow_guide_done", "1");
+      $("guideTip").hidden = true;
+    });
+  }
 
   document.querySelectorAll(".tab").forEach(t => t.addEventListener("click", () => switchTab(t.dataset.tab)));
 
@@ -1314,9 +2000,35 @@ function init() {
   $("fFollow").addEventListener("change", e => { recFilter.follow = e.target.checked; renderRecords(); });
   $("kbKw").addEventListener("input", debounce(e => { kbFilter.kw = e.target.value; renderKb(); }, 200));
   $("kbCategory").addEventListener("change", e => { kbFilter.category = e.target.value; renderKb(); });
+  $("phKw").addEventListener("input", debounce(e => { phFilter.kw = e.target.value; renderPhrases(); }, 200));
+  $("phCategory").addEventListener("change", e => { phFilter.category = e.target.value; renderPhrases(); });
   $("fileKw").addEventListener("input", debounce(e => { fileFilter.kw = e.target.value; renderFiles(); }, 200));
-  $("fileKind").addEventListener("change", e => { fileFilter.kind = e.target.value; renderFiles(); });
   $("fileUsage").addEventListener("change", e => { fileFilter.usage = e.target.value; renderFiles(); });
+  function bindSelectAll(id, selected, getVisibleIds, rerender) {
+    const box = $(id);
+    if (!box) return;
+    box.addEventListener("change", () => {
+      const ids = getVisibleIds();
+      if (box.checked) ids.forEach(x => selected.add(x));
+      else ids.forEach(x => selected.delete(x));
+      rerender();
+    });
+  }
+  bindSelectAll("recSelectAll", selectedRecs, () => filteredRecs.map(x => x.id), () => renderRecords());
+  bindSelectAll("phSelectAll", selectedPhrases, () => filteredPhrases().map(x => x.id), () => renderPhrases());
+  bindSelectAll("kbSelectAll", selectedKb, () => {
+    const kw = kbFilter.kw.trim().toLowerCase();
+    return articles.filter(a => (!kbFilter.category || a.category === kbFilter.category) && (!kw || (a.title + " " + (a.tags || []).join(" ") + " " + (a.summary || "")).toLowerCase().indexOf(kw) >= 0)).map(a => a.id);
+  }, () => renderKb());
+  bindSelectAll("fileSelectAll", selectedBlobs, () => {
+    const usage = usageMap(), kw = fileFilter.kw.trim().toLowerCase();
+    return blobList.filter(b => {
+      if (fileFilter.category && fileCategory(b) !== fileFilter.category) return false;
+      if (kw && String(b.name || "").toLowerCase().indexOf(kw) < 0) return false;
+      if (fileFilter.usage && (fileFilter.usage === "used") !== !!usage[b.id]) return false;
+      return true;
+    }).map(b => b.id);
+  }, () => renderFiles());
   $("statPeriod").addEventListener("change", e => { statPeriod = e.target.value; renderStats(); });
 
   // 记录表单：问题类型 / 标签变化时刷新推荐知识
@@ -1352,6 +2064,8 @@ function init() {
     if (!b) return;
     const fn = actions[b.dataset.act];
     if (!fn) return;
+    const more = b.closest("details.hdr-more");
+    if (more) more.open = false;
     const p = fn(b.dataset.id, b, e);
     if (p && p.catch) p.catch(err => alert("操作失败：" + (err && err.message ? err.message : err)));
   });
@@ -1361,10 +2075,16 @@ function init() {
     if (!document.hidden && token && $("appMain").style.display !== "none") loadAll().catch(() => {});
   });
 
-  document.addEventListener("mouseenter", () => expandIfCollapsed());
-  document.addEventListener("mouseleave", () => scheduleCollapse());
-  $("dockBar").addEventListener("mouseenter", () => expandIfCollapsed());
-  window.addEventListener("mouseup", () => { if (workMode) invoke("snap_if_near_edge").then(st => { if (st) { dockSide = st.side; dockCollapsed = !!st.collapsed; } }).catch(()=>{}); });
+  if ($("chkTop")) {
+    $("chkTop").addEventListener("change", async e => {
+      pinTop = !!e.target.checked;
+      try {
+        await invoke("set_window_always_on_top", { enabled: pinTop });
+        if (token) await apiInvoke("set_always_on_top_pref", { enabled: pinTop });
+        toast(pinTop ? "已开启置顶" : "已取消置顶");
+      } catch (err) { console.warn(err); }
+    });
+  }
 
   (async () => {
     if (!token) return;

@@ -253,15 +253,30 @@ pub fn delete_kb(
     token: String,
     id: String,
 ) -> AppResult<Value> {
+    delete_kb_many(state, token, vec![id])
+}
+
+#[tauri::command]
+pub fn delete_kb_many(
+    state: tauri::State<'_, Arc<AppState>>,
+    token: String,
+    ids: Vec<String>,
+) -> AppResult<Value> {
     let db = state.db.lock();
     require_auth(&db, &token)?;
-    let art = load_kb_item(&db, &id)?;
-    db.execute("DELETE FROM kb_articles WHERE id = ?1", params![id])?;
-    if let Some(a) = art {
-        let ids = referenced_ids_of(&a);
-        remove_unreferenced(&db, &state.paths, &ids)?;
+    let mut blob_ids = HashSet::new();
+    let mut deleted = 0;
+    for id in ids {
+        if id.trim().is_empty() {
+            continue;
+        }
+        if let Some(a) = load_kb_item(&db, &id)? {
+            blob_ids.extend(referenced_ids_of(&a));
+        }
+        deleted += db.execute("DELETE FROM kb_articles WHERE id = ?1", params![id])?;
     }
-    Ok(json!({ "ok": true, "list": list_kb_lean(&db)? }))
+    remove_unreferenced(&db, &state.paths, &blob_ids)?;
+    Ok(json!({ "ok": true, "deleted": deleted, "list": list_kb_lean(&db)? }))
 }
 
 #[tauri::command]

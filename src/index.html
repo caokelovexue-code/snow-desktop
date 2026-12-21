@@ -10,79 +10,101 @@
 
 
 
-<div id="dockBar" hidden data-tauri-drag-region>
-  <span class="title" data-tauri-drag-region>Snow</span>
-  <div class="btns">
-    <button class="btn btn-ghost btn-xs" data-act="dock-left">左吸附</button>
-    <button class="btn btn-ghost btn-xs" data-act="dock-right">右吸附</button>
-    <label class="chk"><input type="checkbox" id="chkTop" data-act="toggle-top"> 置顶</label>
-    <button class="btn btn-ghost btn-xs" data-act="hide-tray">隐藏</button>
-  </div>
-</div>
-
 <div id="loginBox">
   <div class="login-card">
     <h2>Snow 售后客服工作台</h2>
-    <p>呼吸机售后问答记录 · 内部知识库</p>
-    <div class="field"><label>账号</label><input type="text" id="userInp" placeholder="请输入账号"></div>
-    <div class="field"><label>密码</label><input type="password" id="passInp" placeholder="请输入密码"></div>
+    <p>本地售后记录 · 置顶查询 · 掌中宝话术</p>
+    <p style="color:#94a3b8;font-size:.8rem;margin:-12px 0 18px;text-align:center;">默认账号 admin　密码 snow123456</p>
+    <div class="field"><label>账号</label><input type="text" id="userInp" placeholder="请输入账号" value="admin"></div>
+    <div class="field"><label>密码</label><input type="password" id="passInp" placeholder="请输入密码" value="snow123456"></div>
     <button class="btn btn-primary" id="loginBtn" style="width:100%;justify-content:center;padding:12px;">登录进入系统</button>
     <p id="loginErr" style="color:#ef4444;text-align:center;"></p>
   </div>
 </div>
 
 <header id="appHeader" style="display:none;">
-  <div class="brand">❄️ Snow 售后客服工作台 <span>呼吸机 · 内部专用</span></div>
-  <nav class="tabs">
-    <button class="tab active" data-tab="records">📋 售后记录</button>
-    <button class="tab" data-tab="kb">📚 知识库</button>
-    <button class="tab" data-tab="files">🗂 资料库</button>
-    <button class="tab" data-tab="stats">📊 统计</button>
-  </nav>
-  <div class="hdr-right hdr-tools">
-    <input id="agentName" class="hdr-input" placeholder="你的名字" title="登录后在这里填你的名字，会自动记为记录的客服">
-    <button class="btn btn-primary" data-act="new-record">+ 新增记录</button>
-    <button class="btn btn-ghost" data-act="backup">备份</button>
-    <button class="btn btn-ghost" data-act="check-update">检查更新</button>
-    <button class="btn btn-ghost" data-act="logout">退出</button>
+  <div class="hdr-top">
+    <div class="brand">❄️ Snow <span>售后助手</span></div>
+    <div class="hdr-actions">
+      <input id="agentName" class="hdr-input" placeholder="客服名" title="会记到记录里的客服名字">
+      <button class="btn btn-primary btn-sm" data-act="new-record">+ 新增</button>
+      <label class="chk hdr-chk" title="浮在微信/钉钉上面"><input type="checkbox" id="chkTop" checked> 置顶</label>
+      <button class="btn btn-ghost btn-sm" data-act="hide-tray" title="隐藏到托盘">藏</button>
+      <details class="hdr-more">
+        <summary class="btn btn-ghost btn-sm">更多</summary>
+        <div class="hdr-menu">
+          <button type="button" data-act="backup">备份 / 迁移</button>
+          <button type="button" data-act="check-update">检查更新</button>
+          <button type="button" data-act="load-demo">载入示例数据</button>
+          <button type="button" data-act="export-csv">导出 CSV</button>
+          <button type="button" data-act="logout">退出登录</button>
+        </div>
+      </details>
+    </div>
   </div>
+  <nav class="tabs">
+    <button class="tab active" data-tab="records">记录</button>
+    <button class="tab" data-tab="phrases">掌中宝</button>
+    <button class="tab" data-tab="kb">知识</button>
+    <button class="tab" data-tab="files">资料</button>
+    <button class="tab" data-tab="stats">统计</button>
+  </nav>
 </header>
 
 <main class="container" id="appMain" style="display:none;">
 
-  <!-- 售后记录 -->
-  <section id="tab-records">
-    <div class="stat-strip" id="recStats"></div>
+  <div id="guideTip" class="guide-tip" hidden>
+    <span>搜索可查客户 / SN / 问题；点卡片看详情；「+ 新增」登记工单；「掌中宝」复制话术。</span>
+    <button class="btn btn-ghost btn-xs" id="guideClose" type="button">知道了</button>
+  </div>
+
+  <!-- 售后记录：搜索 + 列表为主 -->
+  <section id="tab-records" class="tab-pane">
+    <div class="query-bar">
+      <input type="search" id="kw" placeholder="搜索客户、手机、SN、问题摘要、聊天内容…">
+      <button class="btn btn-ghost btn-sm" id="btnMoreFilter" type="button" data-act="toggle-filters">筛选</button>
+      <span id="countInfo" class="count-info">0 条</span>
+    </div>
+    <div id="moreFilters" class="more-filters" hidden>
+      <select id="fStatus"></select>
+      <select id="fCategory"></select>
+      <select id="fPlatform"></select>
+      <select id="fUrgency"></select>
+      <input type="date" id="fFrom" title="开始日期">
+      <input type="date" id="fTo" title="结束日期">
+      <label class="chk"><input type="checkbox" id="fFollow"> 仅待跟进</label>
+    </div>
+    <div class="stat-chips" id="recStats"></div>
+    <div id="recBatchBar" class="batch-bar" hidden>
+      <label class="chk"><input type="checkbox" id="recSelectAll"> 全选当前</label>
+      <span id="recSelCount" class="count-info">已选 0</span>
+      <button class="btn btn-danger btn-sm" data-act="rec-batch-del">批量删除</button>
+      <button class="btn btn-ghost btn-sm" data-act="rec-clear-sel">取消选择</button>
+    </div>
+    <div id="recCards" class="rec-cards"></div>
+  </section>
+
+  <!-- 掌中宝：客服快捷话术 -->
+  <section id="tab-phrases" hidden>
     <div class="toolbar">
       <div class="filters">
-        <input type="text" id="kw" placeholder="搜索客户、联系方式、订单号、型号、SN、问题、聊天记录、标签...">
-        <select id="fStatus"></select>
-        <select id="fCategory"></select>
-        <select id="fPlatform"></select>
-        <select id="fUrgency"></select>
-        <input type="date" id="fFrom" title="开始日期">
-        <span class="sub">至</span>
-        <input type="date" id="fTo" title="结束日期">
-        <label class="chk"><input type="checkbox" id="fFollow"> 待跟进</label>
-        <button class="btn btn-ghost btn-sm" data-act="export-csv">导出 Excel</button>
+        <input type="text" id="phKw" placeholder="搜索标题 / 快捷码 / 内容...">
+        <select id="phCategory"></select>
       </div>
-      <div id="countInfo" class="count-info">共 0 条记录</div>
+      <div class="btns">
+        <button class="btn btn-ghost btn-sm" data-act="ph-seed">载入示例</button>
+        <button class="btn btn-primary btn-sm" data-act="ph-new">+ 新建话术</button>
+      </div>
     </div>
-    <div class="table-wrap">
-      <table>
-        <thead><tr>
-          <th style="width:92px;">日期</th>
-          <th style="width:170px;">客户 / 联系方式</th>
-          <th style="width:170px;">产品 / SN</th>
-          <th style="width:140px;">问题分类</th>
-          <th style="width:86px;">状态</th>
-          <th>问题摘要</th>
-          <th style="width:110px;">跟进</th>
-          <th style="width:190px;">操作</th>
-        </tr></thead>
-        <tbody id="tbody"></tbody>
-      </table>
+    <div id="phHint" class="hint-box">点「复制」即可粘贴到微信/钉钉；快捷码方便记忆（如 /lq = 漏气话术）。</div>
+    <div id="phCount" class="count-info" style="margin-bottom:10px;"></div>
+    <div id="phBatchBar" class="batch-bar" hidden>
+      <label class="chk"><input type="checkbox" id="phSelectAll"> 全选当前</label>
+      <span id="phSelCount" class="count-info">已选 0</span>
+      <button class="btn btn-danger btn-sm" data-act="ph-batch-del">批量删除</button>
+      <button class="btn btn-ghost btn-sm" data-act="ph-clear-sel">取消选择</button>
     </div>
+    <div id="phCards" class="phrase-cards"></div>
   </section>
 
   <!-- 知识库 -->
@@ -98,28 +120,48 @@
       </div>
     </div>
     <div id="kbCount" class="count-info" style="margin-bottom:12px;"></div>
+    <div id="kbBatchBar" class="batch-bar" hidden>
+      <label class="chk"><input type="checkbox" id="kbSelectAll"> 全选当前</label>
+      <span id="kbSelCount" class="count-info">已选 0</span>
+      <button class="btn btn-danger btn-sm" data-act="kb-batch-del">批量删除</button>
+      <button class="btn btn-ghost btn-sm" data-act="kb-clear-sel">取消选择</button>
+    </div>
     <div class="cards" id="kbCards"></div>
   </section>
 
-  <!-- 资料库 -->
+  <!-- 资料库：图库 + 分类文件 -->
   <section id="tab-files" hidden>
-    <div class="toolbar">
-      <div class="filters">
-        <input type="text" id="fileKw" placeholder="搜索文件名...">
-        <select id="fileKind"><option value="">全部类型</option><option value="image">图片</option><option value="file">文件</option></select>
-        <select id="fileUsage"><option value="">全部</option><option value="used">已被引用</option><option value="unused">未被引用</option></select>
+    <div class="media-toolbar">
+      <div class="query-bar media-search">
+        <input type="search" id="fileKw" placeholder="搜索资料名称…">
+        <select id="fileUsage" title="引用状态">
+          <option value="">全部引用</option>
+          <option value="used">已被引用</option>
+          <option value="unused">未被引用</option>
+        </select>
+        <span id="fileSummary" class="count-info">0 个</span>
       </div>
-      <div class="btns">
-        <span id="fileSummary" class="count-info"></span>
-        <button class="btn btn-ghost" data-act="blob-cleanup" title="删除所有没有被记录或知识用到的图片/文件">清理未引用</button>
-        <button class="btn btn-primary" data-act="blob-upload">上传图片 / 文件</button>
+      <div class="btns media-actions">
+        <button class="btn btn-primary btn-sm" data-act="blob-upload">上传文件</button>
+        <button class="btn btn-ghost btn-sm" data-act="blob-pick-files" title="用系统文件对话框多选">本机选择</button>
+        <button class="btn btn-ghost btn-sm" data-act="blob-pick-folder" title="扫描本地文件夹并按类型入库">导入文件夹</button>
+        <button class="btn btn-ghost btn-sm" data-act="blob-cleanup" title="删除未被记录/知识引用的资料">清理未引用</button>
       </div>
     </div>
-    <div class="dropzone" id="fileDrop" data-act="blob-upload">点击选择，或把图片 / 文件拖到这里上传（单个不超过 20MB；支持 PDF、Word、Excel、视频、压缩包等）</div>
-    <h4 class="sub-title" id="imgTitle">图片</h4>
-    <div class="gallery big" id="fileImages"></div>
-    <h4 class="sub-title">文件</h4>
-    <div class="file-list" id="fileList"></div>
+    <div class="dropzone media-drop" id="fileDrop" data-act="blob-upload">拖到这里上传。图片用「复制」粘贴到微信；PDF/表格点「打开」查看，或「位置」在文件夹里拖到微信。</div>
+    <div class="stat-chips" id="fileCats"></div>
+    <div id="fileBatchBar" class="batch-bar" hidden>
+      <label class="chk"><input type="checkbox" id="fileSelectAll"> 全选当前</label>
+      <span id="fileSelCount" class="count-info">已选 0</span>
+      <button class="btn btn-danger btn-sm" data-act="blob-batch-del">批量删除</button>
+      <button class="btn btn-ghost btn-sm" data-act="blob-clear-sel">取消选择</button>
+    </div>
+    <div id="mediaBoard" class="media-board"></div>
+    <select id="fileKind" hidden>
+      <option value=""></option>
+      <option value="image">image</option>
+      <option value="file">file</option>
+    </select>
   </section>
 
   <!-- 统计 -->
@@ -216,11 +258,15 @@
         <div class="field"><label>下次跟进日期</label><input type="date" id="r_followUpDate"></div>
       </div>
       <div class="field"><label>处理方案与结果</label><textarea id="r_solution" rows="3" placeholder="给客户的处理办法、承诺、结果..."></textarea></div>
-      <div class="field"><label>跟进记录（每次沟通追加一条，新人可以看到处理过程）</label>
+      <div class="field"><label>跟进记录（每次沟通追加一条）</label>
         <div id="r_logList"></div>
-        <div class="link-row" style="grid-template-columns:1fr auto;">
-          <textarea id="r_logNote" rows="2" placeholder="本次沟通的内容..."></textarea>
-          <button class="btn btn-ghost" data-act="add-log" style="align-self:start;">+ 添加跟进</button>
+        <div class="follow-composer" style="margin-top:10px;">
+          <div class="follow-composer-title">追加跟进</div>
+          <textarea id="r_logNote" rows="3" placeholder="本次沟通结果、下一步动作…"></textarea>
+          <div class="follow-composer-bar">
+            <span class="sub">保存整单前可先在这里记下过程</span>
+            <button class="btn btn-primary btn-sm" data-act="add-log">+ 添加跟进</button>
+          </div>
         </div>
       </div>
     </div>
@@ -304,6 +350,26 @@
   </div>
 </div>
 
+
+<!-- 掌中宝编辑 -->
+<div class="modal" id="phModal">
+  <div class="modal-card">
+    <div class="modal-header"><h3 id="phModalTitle">新建话术</h3><button class="btn btn-ghost btn-sm" data-act="close-ph">✕</button></div>
+    <input type="hidden" id="ph_id">
+    <div class="field"><label>标题 <span class="req">*</span></label><input type="text" id="ph_title" placeholder="例如：漏气排查引导"></div>
+    <div class="grid-2">
+      <div class="field"><label>分类</label><input type="text" id="ph_category" list="phCatList" placeholder="开场收尾 / 面罩漏气…"></div>
+      <div class="field"><label>快捷码</label><input type="text" id="ph_shortcut" placeholder="如 lq（保存后显示 /lq）"></div>
+    </div>
+    <datalist id="phCatList"></datalist>
+    <div class="field"><label>话术内容 <span class="req">*</span></label><textarea id="ph_content" rows="10" placeholder="可直接粘贴平时常用回复…"></textarea></div>
+    <label class="chk"><input type="checkbox" id="ph_pinned"> 置顶（常用话术排前面）</label>
+    <div class="modal-foot">
+      <button class="btn btn-ghost" data-act="close-ph">取消</button>
+      <button class="btn btn-primary" data-act="save-ph">保存话术</button>
+    </div>
+  </div>
+</div>
 
 <!-- 备份导入导出 -->
 <div class="modal" id="backupModal">

@@ -1,6 +1,6 @@
 [package]
 name = "snow-desktop"
-version = "0.1.0"
+version = "0.1.1"
 description = "Snow 售后客服工作台"
 authors = ["Snow"]
 edition = "2021"
