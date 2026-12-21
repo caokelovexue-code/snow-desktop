@@ -1,11 +1,11 @@
-{
-  "version": "0.1.1",
-  "notes": "v0.1.1：置顶工作窗、掌中宝话术、资料库图库与本机导入、复制/导出到微信、各列表批量删除、详情跟进时间线与整体 UI 优化。",
-  "pub_date": "2026-12-21T07:20:00Z",
-  "platforms": {
-    "windows-x86_64": {
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUZVRHN0NjTklwSzVLK3NHY1FQd2g5ZXpLZHdyS014OVJPdGkzU1c2N0pOZGNEc0NLMURTL09uRkdEWVJreldOVWlkRWNtMGlzQzFEeFRGbEhwSW5Cb00rS3IwWlFuRXd3PQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3ODM3ODYzCWZpbGU6U25vd+WUruWQjuW3peS9nOWPsF8wLjEuMV94NjQtc2V0dXAuZXhlCXZlcnNpb246MC4xLjEKT2loMjZTeXJRMlpyT0FpcXg3UG5KZ29wQzdxOHpiVmV4M3AxYjdLZHU3b1YyRUZWV1BiZW81bENQZk1xQlUrcmtIc2dnR05BU1JWa0tMRm5rSWdkRFE9PQo=",
-      "url": "https://github.com/caokelovexue-code/snow-desktop/releases/download/v0.1.1/Snow售后工作台_0.1.1_x64-setup.exe"
-    }
-  }
+﻿{
+    "version":  "0.1.1",
+    "notes":  "v0.1.1: always-on-top window, phrase tab, media library import/export, batch delete, UI polish",
+    "pub_date":  "2026-12-21T07:20:00Z",
+    "platforms":  {
+                      "windows-x86_64":  {
+                                             "signature":  "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUZVRHN0NjTklwSzVLK3NHY1FQd2g5ZXpTZHdyS014OVJPdGkzU1c2N0pOZGNEc0NLMURTL09uRkdEWVJreldOVWlkRWNtMGlzQzFEeFRGbEhwSW5Cb00rS3IwWlFuRXd3PQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3ODM3ODYzCWZpbGU6U25vd+WUruWQjuW3peS9nOWPsF8wLjEuMV94NjQtc2V0dXAuZXhlCXZlcnNpb246MC4xLjEKT2loMjZTeXJRMlpyT0FpcXg3UG5KZ29wQzdxOHpiVmV4M3AxYjdTZHU3b1YyRUZWV1BiZW81bENQZk1xQlUrcmtIc2dnR05BU1JWa0tMRm5rSWdkRFE9PQo=",
+                                             "url":  "https://github.com/caokelovexue-code/snow-desktop/releases/download/v0.1.1/Snow-Setup_0.1.1_x64.exe"
+                                         }
+                  }
 }
