@@ -1,0 +1,11 @@
+{
+  "version": "0.1.0",
+  "notes": "首个本地版：售后记录 / 知识库 / 资料库 / 统计，支持分类备份与应用内更新。",
+  "pub_date": "2026-12-21T00:00:00Z",
+  "platforms": {
+    "windows-x86_64": {
+      "signature": "REPLACE_WITH_NSIS_SIG_CONTENT",
+      "url": "https://github.com/caokelovexue-code/snow-desktop/releases/download/v0.1.0/Snow售后工作台_0.1.0_x64-setup.nsis.zip"
+    }
+  }
+}

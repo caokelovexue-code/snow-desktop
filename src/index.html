@@ -1,0 +1,346 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Snow 售后客服工作台 · 呼吸机问答记录与知识库</title>
+<link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+
+
+
+<div id="dockBar" hidden data-tauri-drag-region>
+  <span class="title" data-tauri-drag-region>Snow</span>
+  <div class="btns">
+    <button class="btn btn-ghost btn-xs" data-act="dock-left">左吸附</button>
+    <button class="btn btn-ghost btn-xs" data-act="dock-right">右吸附</button>
+    <label class="chk"><input type="checkbox" id="chkTop" data-act="toggle-top"> 置顶</label>
+    <button class="btn btn-ghost btn-xs" data-act="hide-tray">隐藏</button>
+  </div>
+</div>
+
+<div id="loginBox">
+  <div class="login-card">
+    <h2>Snow 售后客服工作台</h2>
+    <p>呼吸机售后问答记录 · 内部知识库</p>
+    <div class="field"><label>账号</label><input type="text" id="userInp" placeholder="请输入账号"></div>
+    <div class="field"><label>密码</label><input type="password" id="passInp" placeholder="请输入密码"></div>
+    <button class="btn btn-primary" id="loginBtn" style="width:100%;justify-content:center;padding:12px;">登录进入系统</button>
+    <p id="loginErr" style="color:#ef4444;text-align:center;"></p>
+  </div>
+</div>
+
+<header id="appHeader" style="display:none;">
+  <div class="brand">❄️ Snow 售后客服工作台 <span>呼吸机 · 内部专用</span></div>
+  <nav class="tabs">
+    <button class="tab active" data-tab="records">📋 售后记录</button>
+    <button class="tab" data-tab="kb">📚 知识库</button>
+    <button class="tab" data-tab="files">🗂 资料库</button>
+    <button class="tab" data-tab="stats">📊 统计</button>
+  </nav>
+  <div class="hdr-right hdr-tools">
+    <input id="agentName" class="hdr-input" placeholder="你的名字" title="登录后在这里填你的名字，会自动记为记录的客服">
+    <button class="btn btn-primary" data-act="new-record">+ 新增记录</button>
+    <button class="btn btn-ghost" data-act="backup">备份</button>
+    <button class="btn btn-ghost" data-act="check-update">检查更新</button>
+    <button class="btn btn-ghost" data-act="logout">退出</button>
+  </div>
+</header>
+
+<main class="container" id="appMain" style="display:none;">
+
+  <!-- 售后记录 -->
+  <section id="tab-records">
+    <div class="stat-strip" id="recStats"></div>
+    <div class="toolbar">
+      <div class="filters">
+        <input type="text" id="kw" placeholder="搜索客户、联系方式、订单号、型号、SN、问题、聊天记录、标签...">
+        <select id="fStatus"></select>
+        <select id="fCategory"></select>
+        <select id="fPlatform"></select>
+        <select id="fUrgency"></select>
+        <input type="date" id="fFrom" title="开始日期">
+        <span class="sub">至</span>
+        <input type="date" id="fTo" title="结束日期">
+        <label class="chk"><input type="checkbox" id="fFollow"> 待跟进</label>
+        <button class="btn btn-ghost btn-sm" data-act="export-csv">导出 Excel</button>
+      </div>
+      <div id="countInfo" class="count-info">共 0 条记录</div>
+    </div>
+    <div class="table-wrap">
+      <table>
+        <thead><tr>
+          <th style="width:92px;">日期</th>
+          <th style="width:170px;">客户 / 联系方式</th>
+          <th style="width:170px;">产品 / SN</th>
+          <th style="width:140px;">问题分类</th>
+          <th style="width:86px;">状态</th>
+          <th>问题摘要</th>
+          <th style="width:110px;">跟进</th>
+          <th style="width:190px;">操作</th>
+        </tr></thead>
+        <tbody id="tbody"></tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- 知识库 -->
+  <section id="tab-kb" hidden>
+    <div class="toolbar">
+      <div class="filters">
+        <input type="text" id="kbKw" placeholder="搜索知识标题、标签、正文...">
+        <select id="kbCategory"></select>
+      </div>
+      <div class="btns">
+        <button class="btn btn-ghost" data-act="kb-seed" title="补充缺失的示例知识，已有的不会重复">载入示例知识</button>
+        <button class="btn btn-primary" data-act="kb-new">+ 新建知识</button>
+      </div>
+    </div>
+    <div id="kbCount" class="count-info" style="margin-bottom:12px;"></div>
+    <div class="cards" id="kbCards"></div>
+  </section>
+
+  <!-- 资料库 -->
+  <section id="tab-files" hidden>
+    <div class="toolbar">
+      <div class="filters">
+        <input type="text" id="fileKw" placeholder="搜索文件名...">
+        <select id="fileKind"><option value="">全部类型</option><option value="image">图片</option><option value="file">文件</option></select>
+        <select id="fileUsage"><option value="">全部</option><option value="used">已被引用</option><option value="unused">未被引用</option></select>
+      </div>
+      <div class="btns">
+        <span id="fileSummary" class="count-info"></span>
+        <button class="btn btn-ghost" data-act="blob-cleanup" title="删除所有没有被记录或知识用到的图片/文件">清理未引用</button>
+        <button class="btn btn-primary" data-act="blob-upload">上传图片 / 文件</button>
+      </div>
+    </div>
+    <div class="dropzone" id="fileDrop" data-act="blob-upload">点击选择，或把图片 / 文件拖到这里上传（单个不超过 20MB；支持 PDF、Word、Excel、视频、压缩包等）</div>
+    <h4 class="sub-title" id="imgTitle">图片</h4>
+    <div class="gallery big" id="fileImages"></div>
+    <h4 class="sub-title">文件</h4>
+    <div class="file-list" id="fileList"></div>
+  </section>
+
+  <!-- 统计 -->
+  <section id="tab-stats" hidden>
+    <div class="toolbar">
+      <div class="filters">
+        <select id="statPeriod">
+          <option value="all">全部时间</option>
+          <option value="30">近 30 天</option>
+          <option value="90">近 90 天</option>
+          <option value="month">本月</option>
+        </select>
+      </div>
+    </div>
+    <div class="stat-strip" id="statCards"></div>
+    <div class="panel-2">
+      <div class="panel"><h4>按问题分类</h4><div id="statCategory"></div></div>
+      <div class="panel"><h4>按处理状态</h4><div id="statStatus"></div></div>
+      <div class="panel"><h4>按平台</h4><div id="statPlatform"></div></div>
+      <div class="panel"><h4>按客服</h4><div id="statAgent"></div></div>
+      <div class="panel"><h4>按月工单量</h4><div id="statMonth"></div></div>
+      <div class="panel"><h4>最常关联的知识</h4><div id="statKb"></div></div>
+    </div>
+  </section>
+
+</main>
+
+<!-- 新增 / 编辑售后记录 -->
+<div class="modal" id="recModal">
+  <div class="modal-card wide">
+    <div class="modal-header"><h3 id="recModalTitle">新增售后记录</h3><button class="btn btn-ghost btn-sm" data-act="close-rec">✕</button></div>
+    <input type="hidden" id="r_id">
+    <div class="grid-3" style="margin-bottom:12px;">
+      <div class="field"><label>登记日期</label><input type="date" id="r_date"></div>
+      <div class="field"><label>客服 / 录入人</label><input type="text" id="r_agent" list="agentList" placeholder="你的名字"></div>
+      <div class="field"><label>平台 / 渠道</label><select id="r_platform"></select></div>
+    </div>
+    <datalist id="agentList"></datalist>
+    <datalist id="brandList"></datalist>
+    <datalist id="kbCatList"></datalist>
+
+    <div class="section">
+      <div class="section-title"><span class="n">1</span>客户信息</div>
+      <div class="grid-3">
+        <div class="field"><label>客户名称 <span class="req">*</span></label><input type="text" id="r_customer" placeholder="例如：王先生 / 李女士"></div>
+        <div class="field"><label>联系方式</label><input type="text" id="r_contact" placeholder="电话 / 旺旺号 / 微信"></div>
+        <div class="field"><label>订单号</label><input type="text" id="r_orderNo" placeholder="订单号或尾号"></div>
+      </div>
+    </div>
+
+    <div class="section">
+      <div class="section-title"><span class="n">2</span>产品信息</div>
+      <div class="grid-3">
+        <div class="field"><label>品牌</label><input type="text" id="r_brand" list="brandList" placeholder="选择或输入品牌"></div>
+        <div class="field"><label>型号</label><input type="text" id="r_model" placeholder="例如：AirSense 10 AutoSet"></div>
+        <div class="field"><label>序列号 SN</label><input type="text" id="r_serial" placeholder="机器底部的 SN"></div>
+        <div class="field"><label>购买日期</label><input type="date" id="r_purchaseDate"></div>
+        <div class="field"><label>保修状态</label><select id="r_warranty"></select></div>
+      </div>
+    </div>
+
+    <div class="section">
+      <div class="section-title"><span class="n">3</span>使用情况（可选，便于判断问题）</div>
+      <div class="grid-4">
+        <div class="field"><label>诊断 / 用途</label><select id="r_diagnosis"></select></div>
+        <div class="field"><label>通气模式</label><select id="r_mode"></select></div>
+        <div class="field"><label>治疗压力</label><input type="text" id="r_pressure" placeholder="例如：4–12 cmH₂O 自动"></div>
+        <div class="field"><label>面罩类型</label><select id="r_mask"></select></div>
+      </div>
+    </div>
+
+    <div class="section">
+      <div class="section-title"><span class="n">4</span>问题记录</div>
+      <div class="grid-4">
+        <div class="field"><label>问题类型 <span class="req">*</span></label><select id="r_category"></select></div>
+        <div class="field"><label>紧急程度</label><select id="r_urgency"></select></div>
+        <div class="field" style="grid-column:span 2;"><label>标签（用逗号分隔，便于搜索）</label><input type="text" id="r_tags" placeholder="例如：漏气, 鼻罩, 新客户"></div>
+      </div>
+      <div class="field"><label>问题摘要 <span class="req">*</span>（一句话说清客户诉求）</label><input type="text" id="r_issue" placeholder="例如：客户反映戴鼻罩漏气，早上口干"></div>
+      <div class="field"><label>问题详情与排查过程</label><textarea id="r_detail" rows="3" placeholder="客户的描述、你做的排查、客户的反馈..."></textarea></div>
+    </div>
+
+    <div class="section">
+      <div class="section-title"><span class="n">5</span>处理情况</div>
+      <div class="grid-4">
+        <div class="field"><label>处理状态</label><select id="r_status"></select></div>
+        <div class="field"><label>处理方式</label><select id="r_handleMethod"></select></div>
+        <div class="field"><label>责任归属</label><select id="r_responsibility"></select></div>
+        <div class="field"><label>产生费用（元）</label><input type="text" id="r_cost" placeholder="补发 / 退款的金额，没有留空"></div>
+      </div>
+      <div class="grid-3">
+        <div class="field"><label>客户满意度</label><select id="r_satisfaction"></select></div>
+        <div class="field"><label>需要跟进</label><label class="chk" style="margin-top:9px;"><input type="checkbox" id="r_needFollowUp"> 到期后列表会提醒</label></div>
+        <div class="field"><label>下次跟进日期</label><input type="date" id="r_followUpDate"></div>
+      </div>
+      <div class="field"><label>处理方案与结果</label><textarea id="r_solution" rows="3" placeholder="给客户的处理办法、承诺、结果..."></textarea></div>
+      <div class="field"><label>跟进记录（每次沟通追加一条，新人可以看到处理过程）</label>
+        <div id="r_logList"></div>
+        <div class="link-row" style="grid-template-columns:1fr auto;">
+          <textarea id="r_logNote" rows="2" placeholder="本次沟通的内容..."></textarea>
+          <button class="btn btn-ghost" data-act="add-log" style="align-self:start;">+ 添加跟进</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="section">
+      <div class="section-title"><span class="n">6</span>聊天记录与凭证</div>
+      <div class="field"><label>完整聊天记录（可直接粘贴多行对话；截图也可以在弹窗里直接 Ctrl+V）</label><textarea id="r_chatLog" rows="6" placeholder="在此粘贴微信 / 旺旺聊天记录文本..."></textarea></div>
+      <div class="field"><label>图片凭证（自动压缩，支持多选、拖拽、粘贴）</label>
+        <div class="dropzone" id="recImgDrop" data-act="add-pending-image">点击选择图片，或把截图拖到这里 / 直接 Ctrl+V</div>
+        <div class="gallery" id="r_imgPreview"></div>
+      </div>
+      <div class="field"><label>附件（说明书、报告、视频等，单个不超过 20MB）</label>
+        <div class="dropzone" id="recFileDrop" data-act="add-pending-file">点击选择文件，或拖到这里</div>
+        <div class="file-list" id="r_filePreview"></div>
+      </div>
+    </div>
+
+    <div class="section">
+      <div class="section-title"><span class="n">7</span>关联知识与经验</div>
+      <div class="grid-2">
+        <div class="field"><label>已关联的知识点</label>
+          <div class="chips" id="r_kbChips"></div>
+          <div style="display:flex;gap:8px;"><input type="text" id="r_kbSearch" style="flex:1;" placeholder="搜索知识标题 / 标签"><button class="btn btn-ghost btn-sm" data-act="kb-search">搜索</button></div>
+          <div class="kb-pick" id="r_kbPick" style="margin-top:8px;"></div>
+        </div>
+        <div class="field"><label>根据问题类型推荐的知识（点击阅读，或直接关联）</label>
+          <div class="kb-pick" id="r_kbRec"></div>
+        </div>
+      </div>
+      <div class="field" style="margin-top:10px;"><label>经验总结（写给新同事：以后遇到同类问题怎么处理）</label><textarea id="r_lesson" rows="3" placeholder="例如：这类漏气多为尺码偏大，先让客户量鼻宽再换码..."></textarea></div>
+    </div>
+
+    <div class="modal-foot">
+      <button class="btn btn-ghost" data-act="close-rec">取消</button>
+      <button class="btn btn-primary" id="recSaveBtn" data-act="save-record">保存记录</button>
+    </div>
+  </div>
+</div>
+
+<!-- 记录详情 -->
+<div class="modal" id="detailModal"><div class="modal-card wide" id="detailBody"></div></div>
+
+<!-- 知识阅读 -->
+<div class="modal" id="kbViewModal"><div class="modal-card wide" id="kbViewBody"></div></div>
+
+<!-- 新建 / 编辑知识 -->
+<div class="modal" id="kbModal">
+  <div class="modal-card wide">
+    <div class="modal-header"><h3 id="kbModalTitle">新建知识</h3><button class="btn btn-ghost btn-sm" data-act="close-kb">✕</button></div>
+    <div class="grid-3" style="margin-bottom:12px;">
+      <div class="field" style="grid-column:span 2;"><label>标题 <span class="req">*</span></label><input type="text" id="k_title" placeholder="例如：面罩漏气排查步骤"></div>
+      <div class="field"><label>分类</label><input type="text" id="k_category" list="kbCatList" placeholder="选择或输入分类"></div>
+    </div>
+    <div class="grid-3" style="margin-bottom:12px;">
+      <div class="field"><label>标签（逗号分隔）</label><input type="text" id="k_tags" placeholder="漏气, 面罩, 新手"></div>
+      <div class="field"><label>适用型号 / 品牌</label><input type="text" id="k_models" placeholder="可留空"></div>
+      <div class="field"><label>置顶</label><label class="chk" style="margin-top:9px;"><input type="checkbox" id="k_pinned"> 在知识库列表中排在最前</label></div>
+    </div>
+    <div class="field"><label>一句话摘要（在列表里展示）</label><input type="text" id="k_summary"></div>
+    <div class="field"><label>适用的问题类型（勾选后，记录表单选到该类型时会自动推荐本篇）</label><div class="checks" id="k_related"></div></div>
+    <div class="field">
+      <label>正文（支持简单格式：# 空格 = 标题，**文字** = 加粗，- 空格 = 列表，1. 空格 = 编号，&gt; 空格 = 引用，| 表格 |）</label>
+      <textarea id="k_content" rows="14" style="font-family:Consolas,Monaco,monospace;font-size:.88rem;" placeholder="# 标题&#10;这里是正文...&#10;&#10;- 要点一&#10;- 要点二"></textarea>
+      <div class="btns" style="margin-top:8px;">
+        <button class="btn btn-ghost btn-sm" data-act="kb-upload-insert">上传图片并插入到光标处</button>
+        <button class="btn btn-ghost btn-sm" data-act="kb-upload-img">上传到本篇图库</button>
+        <button class="btn btn-ghost btn-sm" data-act="kb-upload-file">上传附件</button>
+        <button class="btn btn-ghost btn-sm" data-act="kb-add-link">+ 添加外部链接</button>
+        <button class="btn btn-ghost btn-sm" data-act="kb-preview">预览正文</button>
+      </div>
+      <div class="article" id="k_previewBox" hidden style="border:1px solid var(--border);border-radius:8px;padding:12px;margin-top:8px;"></div>
+    </div>
+    <div class="grid-2">
+      <div class="field"><label>本篇图库（“插入”把图片放到正文光标处）</label><div class="gallery" id="k_imgList"></div></div>
+      <div class="field"><label>附件与外部链接</label><div class="file-list" id="k_fileList"></div><div id="k_linkList"></div></div>
+    </div>
+    <div class="modal-foot">
+      <button class="btn btn-ghost" data-act="close-kb">取消</button>
+      <button class="btn btn-primary" id="kbSaveBtn" data-act="save-kb">保存知识</button>
+    </div>
+  </div>
+</div>
+
+
+<!-- 备份导入导出 -->
+<div class="modal" id="backupModal">
+  <div class="modal-card">
+    <div class="modal-header"><h3>备份与迁移</h3><button class="btn btn-ghost btn-sm" data-act="close-backup">✕</button></div>
+    <div class="backup-grid">
+      <div class="backup-box">
+        <h4>导出备份</h4>
+        <label><input type="checkbox" id="exRecords" checked> 售后记录</label>
+        <label><input type="checkbox" id="exKb" checked> 知识库</label>
+        <label><input type="checkbox" id="exBlobs" checked> 资料库文件</label>
+        <button class="btn btn-primary" data-act="export-pack" style="margin-top:10px;width:100%;">导出 .snowpack.zip</button>
+      </div>
+      <div class="backup-box">
+        <h4>导入备份</h4>
+        <input type="file" id="packInput" accept=".zip,.snowpack.zip">
+        <label style="margin-top:8px;">模式
+          <select id="imMode"><option value="merge">合并（同 ID 覆盖）</option><option value="replace">清空后导入</option></select>
+        </label>
+        <label><input type="checkbox" id="imRecords" checked> 售后记录</label>
+        <label><input type="checkbox" id="imKb" checked> 知识库</label>
+        <label><input type="checkbox" id="imBlobs" checked> 资料库文件</label>
+        <button class="btn btn-primary" data-act="import-pack" style="margin-top:10px;width:100%;">一键导入</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div id="lightbox"><img id="lightImg" alt=""></div>
+<div class="toast" id="toast"></div>
+<input type="file" id="pickImage" accept="image/*" multiple hidden>
+<input type="file" id="pickFile" multiple hidden>
+<input type="file" id="fileInput" multiple hidden>
+<input type="file" id="kbImgInput" accept="image/*" multiple hidden>
+<input type="file" id="kbFileInput" multiple hidden>
+
+
+<script type="module" src="./main.js"></script>
+</body>
+</html>
